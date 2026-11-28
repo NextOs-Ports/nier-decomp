@@ -84,7 +84,7 @@ const char* const kExtensions[] = {
     VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
 };
 
-struct Buffer { int dmaFd = -1; uint32_t gem = 0, fb = 0; VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkFence done = VK_NULL_HANDLE; };
+struct Buffer { int dmaFd = -1; uint32_t gem = 0, fb = 0; VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkFence done = VK_NULL_HANDLE; double tSubmit = 0; };
 
 int g_fd = -1;
 bool g_active = false;
@@ -108,6 +108,10 @@ double g_lastFlipEnd = 0;
 
 void DoFlip(uint32_t i) {
   vkWaitForFences(g_dev, 1, &g_buf[i].done, VK_TRUE, 2000000000ull);
+  // De quem é o atraso: intervalo entre envios (CPU: jogo + replay) e tempo do envio até a GPU terminar o quadro.
+  static double prevSubmit = 0, latSum = 0, latMax = 0, gapMax = 0; static unsigned latN = 0, lateCpu = 0, lateGpu = 0;
+  const double tDone = Now(), lat = (tDone - g_buf[i].tSubmit) * 1000.0, gap = prevSubmit > 0 ? (g_buf[i].tSubmit - prevSubmit) * 1000.0 : 0;
+  prevSubmit = g_buf[i].tSubmit; latSum += lat; ++latN; latMax = std::max(latMax, lat); gapMax = std::max(gapMax, gap);
   // Ritmo: nunca trocar antes do intervalo do jogo desde a última troca (sem isso um quadro adiantado saía no vblank
   // seguinte: 17 ms depois de um de 50 ms = tranco). Dorme até perto do vblank certo; o SetPlane espera o vblank.
   static const bool noPacing = std::getenv("NXGL_NO_PACING") != nullptr;
@@ -132,10 +136,11 @@ void DoFlip(uint32_t i) {
   ++g_frames; ++g_statFrames; g_flipTime += t1 - t0;
   // travadinhas: intervalo entre trocas de tela (a 30 qps o normal é 33 ms; > 50 ms = quadro perdido que se nota)
   static double lastFlip = 0, worst = 0; static unsigned hitches = 0, big = 0;
-  if (lastFlip > 0) { double dt = (t1 - lastFlip) * 1000.0; worst = std::max(worst, dt); if (dt > 50.0) ++hitches; if (dt > 100.0) ++big; }
+  if (lastFlip > 0) { double dt = (t1 - lastFlip) * 1000.0; worst = std::max(worst, dt); if (dt > 50.0) { ++hitches; if (gap > 40.0) ++lateCpu; else ++lateGpu; } if (dt > 100.0) ++big; }
   lastFlip = t1;
   if (t1 - g_statStart >= 5.0) {
-    std::fprintf(stderr, "[nxgl-tela] %.1f qps na tela (%llu quadros, troca %.1f ms) pior intervalo %.0f ms, >50 ms: %u, >100 ms: %u\n", g_statFrames / (t1 - g_statStart), (unsigned long long)g_frames, g_flipTime / g_statFrames * 1000.0, worst, hitches, big);
+    std::fprintf(stderr, "[nxgl-tela] %.1f qps na tela (%llu quadros, troca %.1f ms) pior intervalo %.0f ms, >50 ms: %u, >100 ms: %u | atraso CPU %u GPU %u; envio->pronto %.1f (max %.0f) ms; entre envios max %.0f ms\n", g_statFrames / (t1 - g_statStart), (unsigned long long)g_frames, g_flipTime / g_statFrames * 1000.0, worst, hitches, big, lateCpu, lateGpu, latN ? latSum / latN : 0.0, latMax, gapMax);
+    latSum = latMax = gapMax = 0; latN = lateCpu = lateGpu = 0;
     g_statFrames = 0; g_flipTime = 0; g_statStart = t1; worst = 0; hitches = 0; big = 0;
   }
 }
@@ -292,6 +297,7 @@ void Present(uint32_t index) {
   vkResetFences(g_dev, 1, &g_buf[index].done);
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   vkQueueSubmit(g_queue, 1, &si, g_buf[index].done);
+  g_buf[index].tSubmit = Now();
   { std::lock_guard lk(g_mu); g_queueFlips.push_back(index); }
   g_cv.notify_all();
 }
