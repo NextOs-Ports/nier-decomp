@@ -4,10 +4,11 @@
 cd /storage/roms/ports/nier-vk || exit 1
 D=/sys/class/devfreq/fe400000.gpu
 ES=$(pidof emulationstation)
-ORIG=$(cat $D/max_freq)
-volta() { [ -n "$ES" ] && kill -CONT $ES; echo "$ORIG" > $D/max_freq; }
+# ROM sem devfreq da GPU (ex.: r204 no .132): a GPU já fica fixa em 400 MHz
+ORIG=$(cat $D/max_freq 2>/dev/null)
+volta() { [ -n "$ES" ] && kill -CONT $ES; [ -n "$ORIG" ] && echo "$ORIG" > $D/max_freq; }
 trap volta EXIT INT TERM
-echo 400000000 > $D/max_freq
+[ -n "$ORIG" ] && echo 400000000 > $D/max_freq
 [ -n "$ES" ] && kill -STOP $ES
 SH=NXGL_SHADER_OVERRIDE=/storage/roms/ports/nier-vk/shaders
 med() { nome=$1; shift; ./run-vk.sh NIER_BENCH_SECONDS=${SEG:-5} "$@" 2>&1 | grep -E "nier-bench\] modo" | tail -1 | sed -E "s/.*quadros: ([0-9.]+) ms.*CPU do replay ([0-9.]+).*/\1 ms (CPU \2)/;s|^|$nome: |"; }
