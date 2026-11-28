@@ -385,6 +385,19 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   if (!vs && std::getenv("NXGL_AB_NOGAMMA")) ReplaceAll(src, "vec4 linear=nx_pwl_gamma(v);v.rgb=linear.rgb;", "");  // A/B: teto do custo da gama
   // VS sempre em highp: o tradutor declara mediump no VS também; no GLES2 o VS da Mali roda em 32 bits de qualquer jeito,
   // mas a Mali-G31 no Vulkan respeita o RelaxedPrecision — posição/ossos em 16 bits sumiam ou estouravam os personagens.
+  // Teste de alfa por constante de especialização (o nxgl passa o modo do desenho no pipeline): a cadeia de 6
+  // comparações com o uniforme custava ~3 ciclos por pixel na Mali-G31 (p515 das nuvens: 4,5 -> 1,38). 8 = desconhecido.
+  if (!vs && !std::getenv("NXGL_AF_UNIFORM")) {
+    const size_t a = src.find("    bool pass = alphaFunc == 7");
+    const size_t b = a == std::string::npos ? a : src.find("if (!pass) discard;", a);
+    const size_t m = src.find("void main()");
+    if (a != std::string::npos && b != std::string::npos && m != std::string::npos && m < a) {
+      std::string blk = src.substr(a, b - a);
+      ReplaceAll(blk, "alphaFunc", "nx_afs");
+      src = src.substr(0, a) + "    int nx_afs = nx_af < 8 ? nx_af : alphaFunc;\n" + blk + src.substr(b);
+      src.insert(m, "layout(constant_id = 0) const int nx_af = 8;\n");
+    }
+  }
   if (vs && !std::getenv("NXGL_VS_MEDIUMP")) ReplaceAll(src, "precision mediump float;", "precision highp float;");
   if (vs && !std::getenv("NXGL_VS_MEDIUMP")) ReplaceAll(src, "precision mediump int;", "precision highp int;");
   if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor

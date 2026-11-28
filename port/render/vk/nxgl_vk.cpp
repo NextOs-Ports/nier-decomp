@@ -193,6 +193,7 @@ struct GProg {
   std::vector<SamplerBinding> samplers;
   uint32_t inputMask = 0;
   uint32_t id = 0;
+  uint8_t alphaFunc = 8;  // último valor do uniforme alphaFunc (constante de especialização do PS; 8 = desconhecido)
 };
 
 std::unordered_map<GLuint, GBuf> g_bufs;
@@ -610,6 +611,10 @@ VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
     st[s].stage = s ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
     st[s].module = p.mods[s]; st[s].pName = "main";
   }
+  const int32_t afVal = key.pad;
+  const VkSpecializationMapEntry afEntry{0, 0, 4};
+  const VkSpecializationInfo afSpec{1, &afEntry, 4, &afVal};
+  st[1].pSpecializationInfo = &afSpec;
   VkVertexInputBindingDescription bd[16]; VkVertexInputAttributeDescription ad[16];
   for (uint32_t i = 0; i < key.nattr; ++i) {
     bd[i] = {i, key.attr[i].stride, VK_VERTEX_INPUT_RATE_VERTEX};
@@ -1155,6 +1160,7 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
   GTex* depth = P.depthTex ? &g_texs[P.depthTex] : nullptr;
   PipeKey key{};
   key.prog = p.id;
+  key.pad = p.alphaFunc;
   key.topo = uint8_t(mode == GL_TRIANGLE_STRIP ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : mode == GL_TRIANGLE_FAN ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN :
                      mode == GL_LINES ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : mode == GL_LINE_STRIP ? VK_PRIMITIVE_TOPOLOGY_LINE_STRIP :
                      mode == GL_POINTS ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
@@ -1272,6 +1278,7 @@ void WriteUniform(GLint location, const float* f, const int* iv, uint32_t comps,
   if (idx >= p.locs.size()) return;
   LocEntry& e = p.locs[idx];
   if (e.samplerIdx >= 0) { if (iv) p.samplers[size_t(e.samplerIdx)].unit = iv[0]; return; }
+  if (iv && count == 1 && e.name == "alphaFunc") p.alphaFunc = uint8_t(iv[0] >= 0 && iv[0] <= 7 ? iv[0] : 8);
   for (const auto& r : e.refs) {
     auto& ubo = p.ubo[r.stage];
     for (uint32_t k = 0; k < count && elem + k < r.count; ++k) {
