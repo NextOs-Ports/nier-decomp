@@ -17,9 +17,13 @@
 #include "vertex_cache.h"
 
 #include <SDL3/SDL.h>
+#ifdef NIER_RENDER_VULKAN
+#include "vk/nxgl_vk.h"  // mesmo renderizador; o "driver" GLES2 por baixo é Vulkan (nxgl)
+#else
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <EGL/egl.h>
+#endif
 
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -345,9 +349,10 @@ GLuint CompileShader(GLenum type, const char* source, const char* name) {
 
 void CreateBlit() {
   // r = (escala.xy, deslocamento.xy) da janela de origem em UV; flip = 1 desvira (apresentação), 0 copia reto (Resolve).
-  const char* vs = "attribute vec2 p; varying vec2 uv; uniform vec4 r; uniform mediump float flip; void main(){ vec2 q = p * 0.5 + 0.5; q.y = mix(q.y, 1.0 - q.y, flip); uv = q * r.xy + r.zw; gl_Position = vec4(p, 0.0, 1.0); }";
+  // uma declaração por linha (o conversor GLES2->Vulkan do nxgl lê linha a linha)
+  const char* vs = "attribute vec2 p;\nvarying vec2 uv;\nuniform vec4 r;\nuniform mediump float flip;\nvoid main(){ vec2 q = p * 0.5 + 0.5; q.y = mix(q.y, 1.0 - q.y, flip); uv = q * r.xy + r.zw; gl_Position = vec4(p, 0.0, 1.0); }\n";
   // Resolve preserves HDR metadata in alpha. Only presentation (flip=1) is opaque.
-  const char* fs = "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform mediump float flip; void main(){ gl_FragColor = texture2D(t, uv); gl_FragColor.a = mix(gl_FragColor.a, 1.0, flip); }";
+  const char* fs = "precision mediump float;\nvarying vec2 uv;\nuniform sampler2D t;\nuniform mediump float flip;\nvoid main(){ gl_FragColor = texture2D(t, uv); gl_FragColor.a = mix(gl_FragColor.a, 1.0, flip); }\n";
   GLuint v = CompileShader(GL_VERTEX_SHADER, vs, "blit"), f = CompileShader(GL_FRAGMENT_SHADER, fs, "blit");
   g_blitProgram = glCreateProgram();
   glAttachShader(g_blitProgram, v); glAttachShader(g_blitProgram, f);
@@ -2586,6 +2591,18 @@ uint32_t ReplayFrameCore(Frame& work) {
       if (cls == 0 && !c.up && CullDraw(work, c)) { ++g_culledDraws; g_culledIndices += c.indexCount; continue; }
       g_idxByClass[cls] += c.indexCount; ++g_drawsByClass[cls];
       g_drawClassCurrent = cls;
+      static const int maxDraws = std::getenv("NIER_REPLAY_MAX_DRAWS") ? std::atoi(std::getenv("NIER_REPLAY_MAX_DRAWS")) : 0;  // banco: corta o quadro (bisseção GL x Vulkan)
+      if (maxDraws && int(frameDraws) >= maxDraws) break;
+      static const int traceDraw = std::getenv("NIER_REPLAY_TRACE_DRAW") ? std::atoi(std::getenv("NIER_REPLAY_TRACE_DRAW")) : 0;
+      if (traceDraw && int(frameDraws) + 1 == traceDraw) {
+        const uint8_t* stt = work.blob.data() + c.state;
+        std::fprintf(stderr, "[nier-trace] desenho %d: vs %016llX ps %016llX classe %u up %d idx %u vtx %u colorControl %08X blend %08X depth %08X redirect %016llX\n", traceDraw,
+                     (unsigned long long)c.vs->key, (unsigned long long)c.ps->key, cls, int(c.up), c.indexCount, c.vertexCount, BE32(Field(stt, kColorControl)), BE32(Field(stt, kBlendControl)), BE32(Field(stt, kDepthControl)), (unsigned long long)g_redirects[i].key);
+        for (int t = 0; t < 32; ++t) if (c.ps->textureMask & (1u << t)) {
+          auto tf = xenos::DecodeFetch(Field(stt, kFetchConstants + 24 * t));
+          std::fprintf(stderr, "[nier-trace]   T%d base %08X %ux%u fmt %u resolvida %d\n", t, tf.base, tf.width, tf.height, unsigned(tf.format), int(g_resolved.count(TexKey(tf)) != 0));
+        }
+      }
       ++g_draws; ++frameDraws; ReplayDraw(work, c, g_redirects[i]);
     }
   }
@@ -2789,7 +2806,7 @@ void RenderThread() {
   }
   TrimBufferObjects(true);
   for (auto& slot : g_streamSlots) { glDeleteBuffers(1, &slot.vertex); glDeleteBuffers(1, &slot.index); }
-  SDL_GL_MakeCurrent(g_window, nullptr);
+  if (g_window) SDL_GL_MakeCurrent(g_window, nullptr);
 }
 
 // Converte os inputs do VS para float4 no blob. Vértices [first, first+count).
@@ -2909,7 +2926,11 @@ bool Init(const Config& config, const GuestMemory& memory) {
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);  // profundidade fica nos FBOs internos
+#ifdef NIER_RENDER_VULKAN
+  g_window = nullptr;  // Vulkan (nxgl): quadro padrão próprio; a tela vem da ponte de apresentação do nxgl
+#else
   g_window = std::getenv("NIER_RENDER_PBUFFER") ? nullptr : SDL_CreateWindow("NieR", 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+#endif
   if (!g_window || !(g_context = SDL_GL_CreateContext(g_window))) {
     if (g_window) { std::fprintf(stderr, "[nier-gl] janela/contexto SDL: %s; tentando EGL pbuffer\n", SDL_GetError()); SDL_DestroyWindow(g_window); g_window = nullptr; }
     if (!CreatePbuffer()) { std::fprintf(stderr, "[nier-gl] EGL pbuffer falhou (0x%x)\n", eglGetError()); return false; }
