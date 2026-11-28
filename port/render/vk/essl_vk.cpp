@@ -377,6 +377,10 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   ReplaceAll(src, "texture2DProj(", "textureProj(");
   ReplaceAll(src, "texture2D(", "texture(");
   ReplaceAll(src, "textureCube(", "texture(");
+  // nx_depth<n> (profundidade gravada em cor) nunca é ligado pelo renderer do NieR (só recebe 0 no link): o ramo de
+  // decodificação em toda leitura de textura é morto e custava desvio, registradores e ocupação (malioc: caminho
+  // longo ~3x o curto). NXGL_KEEP_DEPTH_DECODE=1 mantém.
+  if (!std::getenv("NXGL_KEEP_DEPTH_DECODE")) ReplaceAll(src, "if(nx_depth", "if(false&&nx_depth");
   if (!vs && !std::getenv("NXGL_NO_EARLY_KILL")) EarlyKill(src);
   if (!vs && std::getenv("NXGL_AB_NOGAMMA")) ReplaceAll(src, "vec4 linear=nx_pwl_gamma(v);v.rgb=linear.rgb;", "");  // A/B: teto do custo da gama
   if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor

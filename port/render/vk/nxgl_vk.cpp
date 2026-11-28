@@ -58,6 +58,9 @@ struct Device {
 } V;
 
 nxgl::Stats g_stats;
+bool g_pipeStatsOn = false;  // NXGL_PIPESTATS=1 (PC): invocações de PS por desenho, somadas por programa
+struct ProgStat { double frag = 0, draws = 0; };
+std::map<uint32_t, ProgStat> g_progStats; uint64_t g_progStatFrames = 0;
 bool GpuProfile() { static bool on = std::getenv("NXGL_GPU_PROFILE") != nullptr; return on; }
 constexpr uint32_t kMaxQueries = 1024;
 struct ProfAcc { double ms = 0; uint64_t n = 0; uint32_t w = 0, h = 0, draws = 0, prog = 0; bool cc = false, cd = false, d = false; };
@@ -83,6 +86,7 @@ struct Slot {
   std::vector<std::function<void()>> deletions;
   std::vector<std::pair<VkBuffer, VmaAllocation>> overflow;
   std::unordered_map<uint64_t, VkDescriptorSet> setCache;
+  VkQueryPool stats = VK_NULL_HANDLE; uint32_t statCount = 0; std::vector<uint32_t> statProg;  // NXGL_PIPESTATS
   VkQueryPool queries = VK_NULL_HANDLE;   // NXGL_GPU_PROFILE: carimbo de tempo no fim de cada passe
   struct PassInfo { uint32_t w, h, draws; bool clearColor, clearDepth, depth; uint32_t query; uint32_t prog; };
   std::vector<PassInfo> passInfo;
@@ -269,6 +273,7 @@ void BeginRecording() {
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   VKCHECK(vkBeginCommandBuffer(s.pre, &bi));
   VKCHECK(vkBeginCommandBuffer(s.main, &bi));
+  if (s.stats && s.statCount == 0) vkCmdResetQueryPool(s.main, s.stats, 0, 4096);
   if (GpuProfile() && s.queries && s.queryCount == 0) {
     vkCmdResetQueryPool(s.main, s.queries, 0, kMaxQueries);
     vkCmdWriteTimestamp(s.main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.queries, 0);
@@ -820,8 +825,26 @@ void ReadProfile(Slot& s) {
   s.queryCount = 0; s.passInfo.clear();
 }
 
+void ReadPipeStats(Slot& s) {
+  if (!s.stats || !s.statCount) { s.statCount = 0; s.statProg.clear(); return; }
+  std::vector<uint64_t> r(s.statCount);
+  if (vkGetQueryPoolResults(V.dev, s.stats, 0, s.statCount, r.size() * 8, r.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    for (uint32_t i = 0; i < s.statCount; ++i) { auto& p = g_progStats[s.statProg[i]]; p.frag += double(r[i]); p.draws += 1; }
+    if (++g_progStatFrames == 30) {
+      std::vector<std::pair<double, uint32_t>> v; for (auto& [id, ps] : g_progStats) v.push_back({ps.frag, id});
+      std::sort(v.rbegin(), v.rend());
+      std::fprintf(stderr, "[nxgl-ps] pixels de PS por quadro, por programa:");
+      for (auto& [f, id] : v) std::fprintf(stderr, " p%u=%.0f/%.1fd", id, f / 30.0, g_progStats[id].draws / 30.0);
+      std::fprintf(stderr, "\n");
+      g_progStats.clear(); g_progStatFrames = 0;
+    }
+  }
+  s.statCount = 0; s.statProg.clear();
+}
+
 void ResetSlot(Slot& s) {
   WaitSlot(s);
+  ReadPipeStats(s);
   if (GpuProfile()) ReadProfile(s);
   if (!s.readbacks.empty()) {
     vmaInvalidateAllocation(V.vma, s.stream.alloc, 0, VK_WHOLE_SIZE);
@@ -1019,8 +1042,12 @@ void FlushPass() {
     }
     if (d.texSet && d.texSet != lastTex) { vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 1, 1, &d.texSet, 0, nullptr); lastTex = d.texSet; }
     if (d.nvb) vkCmdBindVertexBuffers(cb, 0, d.nvb, d.vb, d.vbo);
+    Slot& sq = Cur();
+    const bool stat = sq.stats && sq.statCount < 4096;
+    if (stat) vkCmdBeginQuery(cb, sq.stats, sq.statCount, 0);
     if (d.indexed) { vkCmdBindIndexBuffer(cb, d.ib, d.ibo, d.itype); vkCmdDrawIndexed(cb, d.count, 1, 0, 0, 0); }
     else vkCmdDraw(cb, d.count, 1, d.first, 0);
+    if (stat) { vkCmdEndQuery(cb, sq.stats, sq.statCount); sq.statProg.push_back(d.key.prog); ++sq.statCount; }
     ++g_stats.draws;
   }
   vkCmdEndRenderPass(cb);
@@ -1257,6 +1284,7 @@ void InitDevice() {
   VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
   qi.queueFamilyIndex = V.qfam; qi.queueCount = 1; qi.pQueuePriorities = &prio;
   VkPhysicalDeviceFeatures feat{};
+  if (Env("NXGL_PIPESTATS")) { VkPhysicalDeviceFeatures have{}; vkGetPhysicalDeviceFeatures(V.phys, &have); feat.pipelineStatisticsQuery = have.pipelineStatisticsQuery; g_pipeStatsOn = have.pipelineStatisticsQuery; }
   VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.pEnabledFeatures = &feat;
   uint32_t nde = 0; const char* const* de = wantDisplay ? nxgl::display::DeviceExtensions(nde) : nullptr;
@@ -1294,6 +1322,11 @@ void InitDevice() {
     VkCommandBuffer cbs[2]; VKCHECK(vkAllocateCommandBuffers(V.dev, &cai, cbs)); s.pre = cbs[0]; s.main = cbs[1];
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VKCHECK(vkCreateFence(V.dev, &fi, nullptr, &s.fence));
+    if (g_pipeStatsOn) {
+      VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS; qi.queryCount = 4096;
+      qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+      VKCHECK(vkCreateQueryPool(V.dev, &qi, nullptr, &s.stats));
+    }
     if (GpuProfile()) {
       VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = kMaxQueries;
       VKCHECK(vkCreateQueryPool(V.dev, &qi, nullptr, &s.queries));
@@ -1624,14 +1657,17 @@ void nxglLinkProgram(GLuint program) {
       if (lp != std::string::npos) { cv.source.replace(lp, at - lp, "layout(location = " + std::to_string(loc)); cv.inputMask |= 1u << loc; }
     }
   }
-  // NXGL_SHADER_OVERRIDE=<dir>: <hash>.frag/.vert substituem a fonte convertida (shader otimizado à mão, mesma saída)
+  // NXGL_SHADER_OVERRIDE=<dir>: <hash da fonte ORIGINAL do tradutor>.main.frag/.vert trazem só o main() reescrito à mão
+  // (mesma saída); o cabeçalho (bloco de uniformes, amostradores, entradas) vem da conversão atual.
   if (const char* od = std::getenv("NXGL_SHADER_OVERRIDE")) {
     for (int st = 0; st < 2; ++st) {
       auto& c = st ? cf : cv;
-      char n[300]; std::snprintf(n, sizeof n, "%s/%016llx.%s", od, (unsigned long long)Fnv(c.source.data(), c.source.size()), st ? "frag" : "vert");
+      const std::string& raw = st ? fsIt->second.src : vsIt->second.src;
+      char n[300]; std::snprintf(n, sizeof n, "%s/%016llx.main.%s", od, (unsigned long long)Fnv(raw.data(), raw.size()), st ? "frag" : "vert");
       if (FILE* f = std::fopen(n, "rb")) {
         std::string t; char buf[4096]; size_t r; while ((r = std::fread(buf, 1, sizeof buf, f)) > 0) t.append(buf, r); std::fclose(f);
-        c.source = t; std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n);
+        size_t m = c.source.find("void main()");
+        if (m != std::string::npos) { c.source = c.source.substr(0, m) + t; std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n); }
       }
     }
   }
@@ -1639,6 +1675,7 @@ void nxglLinkProgram(GLuint program) {
     char n[96];
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.vert", dd, program, (unsigned long long)Fnv(cv.source.data(), cv.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.frag", dd, program, (unsigned long long)Fnv(cf.source.data(), cf.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
+    std::snprintf(n, sizeof n, "%s/p%u_%016llx.raw.frag", dd, program, (unsigned long long)Fnv(fsIt->second.src.data(), fsIt->second.src.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(fsIt->second.src.c_str(), f); std::fclose(f); }
   }
   std::vector<uint32_t> sv, sf; std::string log;
   if (!CompileSpirv(cv.source, false, sv, log)) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
