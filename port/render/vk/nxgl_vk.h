@@ -115,7 +115,7 @@ namespace nxgl {
 // Medidas do driver (por janela de log do renderizador).
 struct Stats {
   uint64_t passes = 0, draws = 0, pipelinesCreated = 0, descriptorSets = 0, uniformBytes = 0, uploadBytes = 0;
-  uint64_t readbacks = 0, submits = 0, depthElided = 0, loadsElided = 0;
+  uint64_t readbacks = 0, submits = 0, depthElided = 0, loadsElided = 0, prepassDraws = 0;
   double gpuWaitMs = 0;  // espera de cerca (quadro em voo / readback)
 };
 Stats TakeStats();

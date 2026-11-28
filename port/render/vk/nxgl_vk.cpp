@@ -89,6 +89,8 @@ struct Slot {
   VkQueryPool stats = VK_NULL_HANDLE; uint32_t statCount = 0; std::vector<uint32_t> statProg;  // NXGL_PIPESTATS
   VkQueryPool queries = VK_NULL_HANDLE;   // NXGL_GPU_PROFILE: carimbo de tempo no fim de cada passe
   VkQueryPool occ = VK_NULL_HANDLE; uint32_t occCount = 0; std::vector<int16_t> occTag;  // cobertura por etiqueta (SetCoverageTag)
+  struct PreKey { uint64_t key; uint32_t draws; uint32_t indices; float ratio; };
+  std::vector<PreKey> preKeys;  // etiquetas >= 16: sonda do pré-passe (16 + 2*i + tipo; 0 = sobreviventes, 1 = visíveis)
   struct PassInfo { uint32_t w, h, draws; bool clearColor, clearDepth, depth; uint32_t query; uint32_t prog; };
   std::vector<PassInfo> passInfo;
   uint32_t queryCount = 0;
@@ -102,6 +104,10 @@ bool g_recording = false;
 int16_t g_covTag = -1;                 // etiqueta de cobertura dos desenhos gravados agora (-1 = sem consulta)
 bool g_occPrecise = false;
 constexpr uint32_t kMaxOcc = 512;
+// Decisão do pré-passe por desenho (programa + nº de índices): sonda 1 quadro em 16 mede sobreviventes do recorte na
+// ordem do desenho (S) e visíveis (V). Saldo em pixels de PS inteiro = S*(1 - razão) - V - índices*kv.
+struct PreStat { bool on = false; int64_t s = 0, v = 0; uint8_t stable = 0; };  // stable: sondas seguidas sem mudar a decisão
+std::unordered_map<uint64_t, PreStat> g_pre;
 int64_t g_coverage[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 bool g_preUsed = false;
 
@@ -199,6 +205,11 @@ struct GProg {
   uint32_t inputMask = 0;
   uint32_t id = 0;
   uint8_t alphaFunc = 8;  // último valor do uniforme alphaFunc (constante de especialização do PS; 8 = desconhecido)
+  // Pré-passe de profundidade por desenho (PS caro com discard): modPre = PS cortado logo depois do último discard
+  // (só decide o recorte), modNoKill = PS inteiro sem discard (roda com Z IGUAL, só nos pixels visíveis).
+  VkShaderModule modPre = VK_NULL_HANDLE, modNoKill = VK_NULL_HANDLE;
+  bool alphaBlock = false;
+  float preRatio = 1;  // custo do PS do recorte / PS inteiro (por linhas do corpo)
 };
 
 std::unordered_map<GLuint, GBuf> g_bufs;
@@ -618,7 +629,9 @@ VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
     st[s].stage = s ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
     st[s].module = p.mods[s]; st[s].pName = "main";
   }
-  const int32_t afVal = key.pad;
+  if ((key.pad >> 4) == 1) st[1].module = p.modPre;
+  if ((key.pad >> 4) == 2) st[1].module = p.modNoKill;
+  const int32_t afVal = key.pad & 15;
   const VkSpecializationMapEntry afEntry{0, 0, 4};
   const VkSpecializationInfo afSpec{1, &afEntry, 4, &afVal};
   st[1].pSpecializationInfo = &afSpec;
@@ -856,15 +869,32 @@ void ReadPipeStats(Slot& s) {
 }
 
 void ReadCoverage(Slot& s) {
-  if (!s.occ || !s.occCount) { s.occCount = 0; s.occTag.clear(); return; }
+  if (!s.occ || !s.occCount) { s.occCount = 0; s.occTag.clear(); s.preKeys.clear(); return; }
   std::vector<uint64_t> r(s.occCount);
   if (vkGetQueryPoolResults(V.dev, s.occ, 0, s.occCount, r.size() * 8, r.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
     int64_t sum[16]; bool seen[16] = {};
     for (auto& v : sum) v = 0;
     for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i]; if (t >= 0 && t < 16) { sum[t] += int64_t(r[i]); seen[t] = true; } }
     for (int t = 0; t < 16; ++t) if (seen[t]) g_coverage[t] = sum[t];
+    if (!s.preKeys.empty()) {
+      static const double kv = std::getenv("NXGL_PREPASS_KV") ? std::atof(std::getenv("NXGL_PREPASS_KV")) : 0.5;
+      static const double thrOn = std::getenv("NXGL_PREPASS_ON") ? std::atof(std::getenv("NXGL_PREPASS_ON")) : 15000, thrOff = thrOn / 3;
+      static const bool dbg = Env("NXGL_PREPASS_DEBUG");
+      std::vector<int64_t> acc(s.preKeys.size() * 2, 0);
+      for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i] - 16; if (t >= 0 && size_t(t) < acc.size()) acc[size_t(t)] += int64_t(r[i]); }
+      for (size_t i = 0; i < s.preKeys.size(); ++i) {
+        const auto& k = s.preKeys[i];
+        PreStat& ps = g_pre[k.key];
+        ps.s = acc[2 * i]; ps.v = acc[2 * i + 1];
+        const double gain = double(ps.s) * (1.0 - k.ratio) - double(ps.v) - double(k.indices) * kv;
+        const bool on = gain > (ps.on ? thrOff : thrOn);
+        if (dbg && on != ps.on) std::fprintf(stderr, "[nxgl-pre] prog %u idx %u: S %lld V %lld razão %.2f saldo %.0f -> %s\n", uint32_t(k.key >> 32), uint32_t(k.key), (long long)ps.s, (long long)ps.v, k.ratio, gain, on ? "liga" : "desliga");
+        ps.stable = on != ps.on ? 0 : uint8_t(std::min(ps.stable + 1, 200));
+        ps.on = on;
+      }
+    }
   }
-  s.occCount = 0; s.occTag.clear();
+  s.occCount = 0; s.occTag.clear(); s.preKeys.clear();
 }
 
 void ResetSlot(Slot& s) {
@@ -914,10 +944,11 @@ void EndFrame() {
     static uint64_t frames = 0; static nxgl::Stats acc;
     acc.passes += g_stats.passes; acc.draws += g_stats.draws; acc.pipelinesCreated += g_stats.pipelinesCreated; acc.descriptorSets += g_stats.descriptorSets;
     acc.uniformBytes += g_stats.uniformBytes; acc.uploadBytes += g_stats.uploadBytes; acc.readbacks += g_stats.readbacks; acc.submits += g_stats.submits;
-    acc.gpuWaitMs += g_stats.gpuWaitMs; acc.depthElided += g_stats.depthElided; acc.loadsElided += g_stats.loadsElided;
+    acc.gpuWaitMs += g_stats.gpuWaitMs; acc.depthElided += g_stats.depthElided; acc.loadsElided += g_stats.loadsElided; acc.prepassDraws += g_stats.prepassDraws;
     g_stats = nxgl::Stats{};
     if (++frames == 120) {
       const double f = 120.0;
+      std::fprintf(stderr, "[nxgl] pré-passes por quadro: %.1f\n", acc.prepassDraws / f);
       std::fprintf(stderr, "[nxgl] por quadro: %.1f passes, %.0f desenhos, %.1f cargas de cor evitadas, %.1f profundidades retiradas, %.1f conjuntos de descritores, %.0f KB uniformes, %.0f KB envio, %.1f submissões, %.1f leituras; pipelines novos %llu; espera de cerca %.2f ms\n",
                    acc.passes / f, acc.draws / f, acc.loadsElided / f, acc.depthElided / f, acc.descriptorSets / f, acc.uniformBytes / f / 1024, acc.uploadBytes / f / 1024, acc.submits / f, acc.readbacks / f, (unsigned long long)acc.pipelinesCreated, acc.gpuWaitMs / f);
       frames = 0; acc = nxgl::Stats{};
@@ -1291,6 +1322,41 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
   d.sc = FullOrScissor();
   if (!d.sc.extent.width || !d.sc.extent.height) return;
   Op op{}; op.draw = true; op.d = d;
+  // Pré-passe por desenho: PS caro com discard perde o descarte de pixel escondido (Z gravado tarde, sem FPK) e
+  // sombreia toda a sobreposição do próprio modelo. 1º só Z com o PS do recorte; 2º cor com Z IGUAL, sem gravar Z
+  // e sem discard: o PS caro roda uma vez por pixel visível.
+  if (p.modPre && key.depthTest && key.depthWrite && !key.blend && key.colorMask && depth &&
+      (S.depthFunc == GL_LESS || S.depthFunc == GL_LEQUAL) && (!p.alphaBlock || p.alphaFunc == 7)) {
+    static const int force = std::getenv("NXGL_PREPASS_FORCE") ? std::atoi(std::getenv("NXGL_PREPASS_FORCE")) : -1;  // 1 sempre, 0 nunca
+    const uint64_t pk = (uint64_t(p.id) << 32) | count;
+    PreStat& ps = g_pre[pk];
+    const bool probe = force < 0 && s.occ && g_occPrecise && ((pk * 0x9E3779B97F4A7C15ull >> 40) + g_frameSerial) % (ps.stable >= 3 ? 128 : 16) == 0;  // decisão firme: sonda rara
+    int16_t tag = -1;
+    if (probe) {
+      size_t i = 0; for (; i < s.preKeys.size(); ++i) if (s.preKeys[i].key == pk) break;
+      if (i == s.preKeys.size() && i < 120) s.preKeys.push_back({pk, 0, 0, p.preRatio});
+      if (i < s.preKeys.size()) { ++s.preKeys[i].draws; s.preKeys[i].indices += count; tag = int16_t(16 + 2 * i); }
+    }
+    const bool on = force >= 0 ? force == 1 : ps.on;
+    Op pre = op;  // só Z, PS do recorte
+    pre.d.key.colorMask = 0; pre.d.key.pad = uint8_t((key.pad & 15) | 0x10); pre.d.covTag = -1;
+    if (on) {
+      pre.d.covTag = tag;
+      P.ops.push_back(pre);
+      op.d.key.depthWrite = 0; op.d.key.depthFunc = uint8_t(GL_EQUAL - GL_NEVER); op.d.key.pad = uint8_t((key.pad & 15) | 0x20);
+      op.d.covTag = tag >= 0 ? int16_t(tag + 1) : int16_t(-1);
+      ++g_stats.prepassDraws;
+      P.ops.push_back(op);
+    } else {
+      op.d.covTag = tag;
+      P.ops.push_back(op);
+      if (tag >= 0) {  // sonda: conta os visíveis depois do desenho normal (Z IGUAL, sem cor nem Z)
+        pre.d.key.depthWrite = 0; pre.d.key.depthFunc = uint8_t(GL_EQUAL - GL_NEVER); pre.d.covTag = int16_t(tag + 1);
+        P.ops.push_back(pre);
+      }
+    }
+    return;
+  }
   P.ops.push_back(op);
 }
 
@@ -1931,6 +1997,36 @@ void nxglLinkProgram(GLuint program) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = code.size() * 4; ci.pCode = code.data();
     VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.mods[s]));
+  }
+  // variantes do pré-passe por desenho (ver Draw): só PS grande com discard no corpo. NXGL_PREPASS_MIN=<linhas>
+  // (padrão 300; 0 desliga).
+  p.modPre = p.modNoKill = VK_NULL_HANDLE; p.alphaBlock = false;
+  {
+    static const int preMin = std::getenv("NXGL_PREPASS_MIN") ? std::atoi(std::getenv("NXGL_PREPASS_MIN")) : 300;
+    const std::string& src = cf.source;
+    const size_t m = src.find("void main()");
+    size_t lim = src.find("if (!pass) discard;");
+    p.alphaBlock = lim != std::string::npos;
+    if (lim == std::string::npos) lim = src.size();
+    const size_t last = lim ? src.rfind("discard;", lim - 1) : std::string::npos;
+    if (preMin > 0 && m != std::string::npos && last != std::string::npos && last > m &&
+        std::count(src.begin(), src.end(), '\n') >= preMin) {
+      const size_t eol = src.find('\n', last);
+      std::string pre = src.substr(0, eol + 1);
+      { const double hdr = double(std::count(src.begin(), src.begin() + m, '\n')), full = double(std::count(src.begin(), src.end(), '\n')) - hdr, part = double(std::count(src.begin(), src.begin() + eol, '\n')) - hdr;
+        p.preRatio = float(std::clamp(part / std::max(full, 1.0), 0.02, 1.0)); }
+      int depthBr = 0; for (size_t i = m; i < eol; ++i) depthBr += src[i] == '{' ? 1 : src[i] == '}' ? -1 : 0;
+      for (int i = 0; i < depthBr; ++i) pre += "}\n";
+      std::string nk = src;
+      for (size_t at = m; (at = nk.find("discard;", at)) != std::string::npos && at < lim; ++at) nk.replace(at, 8, ";       ");
+      std::vector<uint32_t> s1, s2; std::string l2;
+      if (CompileSpirv(pre, true, s1, l2) && CompileSpirv(nk, true, s2, l2)) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = s1.size() * 4; ci.pCode = s1.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modPre));
+        ci.codeSize = s2.size() * 4; ci.pCode = s2.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modNoKill));
+        if (const char* dd = std::getenv("NXGL_DUMP_DIR")) { char n[96]; std::snprintf(n, sizeof n, "%s/p%u_pre.txt", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(pre.c_str(), f); std::fclose(f); } }
+      } else std::fprintf(stderr, "[nxgl] pré-passe: variante não compilou (programa %u): %s\n", program, l2.c_str());
+    }
   }
   // uniformes: VS (estágio 0) e PS (1); mesmo nome nos dois = uma posição, duas escritas
   p.ubo[0].assign(cv.uniformBytes, 0); p.ubo[1].assign(cf.uniformBytes, 0);
