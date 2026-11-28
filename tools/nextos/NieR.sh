@@ -15,5 +15,6 @@ export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$d
 unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE SDL_VIDEODRIVER NIER_INPUT_SCRIPT
 # o ES exporta SDL_VIDEO_DRIVER=mali (o SDL3 estático do jogo não tem): sem janela SDL, a imagem vai pela ponte do nxgl
 export SDL_VIDEO_DRIVER=offscreen
+[ -f "$dir/diag.env" ] && . "$dir/diag.env"  # diagnóstico opcional (captura de tela); ausente no uso normal
 exec ./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
   --headless --log_file="$dir/logs/runtime.log" --log_level=info > "$dir/logs/console.log" 2>&1

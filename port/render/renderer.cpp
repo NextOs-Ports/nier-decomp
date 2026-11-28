@@ -215,6 +215,10 @@ struct Target {
   // texturas entre FBOs, ping-pong) e `holder` guarda a chave em g_resolved onde está o conteúdo mais recente;
   // um desenho novo no alvo zera `holder`. Passes menores (bloom) desenham direto no FBO do destino.
   uint64_t holder = 0;
+  uint64_t gameClearFrame = ~0ull;  // quadro do último ClearF de cor do jogo neste alvo (conteúdo válido sem 3D)
+  // limpeza do jogo pendente: aplicada só quando o alvo é usado (desenho, Resolve, passe direto); alvo nunca usado no
+  // quadro (sombra pulada, desenhos redirecionados) não ganha passe vazio na GPU
+  bool pendClear = false; uint32_t pendArgb = 0, pendFlags = 0; bool pendHasRect = false; int32_t pendRect[4] = {};
   bool holderColorOnly = false;  // a troca levou só a cor: a profundidade da cena continua neste alvo
   // Resolve repetido da mesma tela para um 2º destino: este destino aponta para o outro só neste quadro
   // (sharedFrom/sharedFrame); mantém os próprios recursos (nada recriado por quadro na Mali).
@@ -307,7 +311,7 @@ void DoCopy(const PendingCopy& p) {
   SetAttribs(1);
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  dst.from3D = src.drew3DFrame == g_frames.load();
+  dst.from3D = src.drew3DFrame == g_frames.load() || src.gameClearFrame == g_frames.load();
   ++g_copiesDone;
   if (GlProfile()) { static int n = 0; if (n++ < 12) std::fprintf(stderr, "[nier-perfil] cópia parcial: origem %dx%d%s janela %d,%d %dx%d -> destino %dx%d (chave %016llX)\n", src.w, src.h, p.srcResolved ? " (resolvida)" : "", p.x0, p.y0, p.w, p.h, dst.w, dst.h, (unsigned long long)p.dst); }
 }
@@ -459,6 +463,25 @@ Target& DirectTarget(uint64_t key, int w, int h) {
   ClearOncePerFrame(t);
   return t;
 }
+void ApplyPendingClear(Target& t, GLuint fbo, int w, int h) {
+  if (!t.pendClear) return;
+  t.pendClear = false;
+  const float s = Scale();
+  BindFbo(fbo);
+  g_gl.fixedValid = false;
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(1, 1, 1, 1);
+  glDepthMask(GL_TRUE);
+  glClearColor(((t.pendArgb >> 16) & 255) / 255.f, ((t.pendArgb >> 8) & 255) / 255.f, (t.pendArgb & 255) / 255.f, (t.pendArgb >> 24) / 255.f);
+  glClearDepthf(1.0f);
+  if (t.pendHasRect) {  // retângulo do guest (x1, y1, x2, y2)
+    const int x0 = int(t.pendRect[0] * s), y0 = int(t.pendRect[1] * s), x1 = std::min(w, int(std::ceil(t.pendRect[2] * s))), y1 = std::min(h, int(std::ceil(t.pendRect[3] * s)));
+    if (x0 > 0 || y0 > 0 || x1 < w || y1 < h) { glEnable(GL_SCISSOR_TEST); glScissor(x0, h - y1, std::max(0, x1 - x0), std::max(0, y1 - y0)); }
+  }
+  glClear(((t.pendFlags & 0x100) ? GL_COLOR_BUFFER_BIT : 0) | ((t.pendFlags & 0x200) ? GL_DEPTH_BUFFER_BIT : 0));
+  glDisable(GL_SCISSOR_TEST);
+}
+uint64_t TargetKeyOf(const uint8_t* state);
 Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
   uint32_t surface = BE32(Field(state, kSurfaceInfo)), color = BE32(Field(state, kColorInfo));
   uint64_t key = uint64_t(color & 0xF0FFF) << 16 | (surface & 0x3FFF);
@@ -477,6 +500,7 @@ Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
   // cor e profundidade são limpas na 1ª vez do alvo em cada quadro (sem isso, passes aditivos que
   // realimentam a tela resolvida saturam para branco).
   ClearOncePerFrame(t);
+  ApplyPendingClear(t, t.fbo, t.w, t.h);
   return t;
 }
 
@@ -555,7 +579,8 @@ GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true) {
 }
 GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
   uint64_t key = TexKey(t);
-  if (auto r = g_resolved.find(key); r != g_resolved.end() && (allowResolved || r->second.from3D)) {
+  static const bool abNoResolved = std::getenv("NIER_AB_UP_GUEST") != nullptr;  // A/B: UP lê sempre a memória
+  if (auto r = g_resolved.find(key); r != g_resolved.end() && (allowResolved || r->second.from3D) && !(abNoResolved && !allowResolved)) {
     g_everSampled.insert(key);
     if (!g_pendingCopies.empty()) FlushCopyTo(key);
     if (r->second.sharedFrom && r->second.sharedFrame == g_frames.load())
@@ -2161,6 +2186,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não pode crescer a memória sem fim
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
   Target& drawTarget = rd.key ? DirectTarget(rd.key, rd.w, rd.h) : CurrentTarget(state);
+  if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && it->second.pendClear) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h);
   if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
@@ -2605,6 +2631,7 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
   uint64_t srcKey = TargetKeyOf(state);
   bool clears = c.flags & 0x300;
   float s = Scale();
+  if (c.fetch != SIZE_MAX && !direct && !(c.flags & 4)) if (auto it = g_targets.find(srcKey); it != g_targets.end() && it->second.pendClear) CurrentTarget(state, false);  // limpeza pendente antes da cópia
   if ((c.flags & 4) && c.fetch != SIZE_MAX) {
     // Resolve de profundidade: a textura fmt 22 passa a ser a textura de profundidade do FBO que tem a cena
     // (o próprio alvo, ou o destino do alias se a cor já foi resolvida antes).
@@ -2652,10 +2679,11 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
         // destino com FBO completo (cor+profundidade) para a troca ser de FBO inteiro: zero chamadas GL
         if (dst.w != dw || dst.h != dh || !dst.texture || !dst.depth) CreateTarget(dst, dw, dh, true);
         dst.sharedFrom = 0;
+        if (std::getenv("NIER_TRACE_RESOLVE")) std::fprintf(stderr, "[nier-swap] alvo %016llX tex %u -> destino %016llX (tex antiga %u)\n", (unsigned long long)srcKey, src.texture, (unsigned long long)key, dst.texture);
         std::swap(src.texture, dst.texture);
         std::swap(src.fbo, dst.fbo);
         std::swap(src.depth, dst.depth);
-        dst.from3D = src.drew3DFrame == g_frames.load();
+        dst.from3D = src.drew3DFrame == g_frames.load() || src.gameClearFrame == g_frames.load();
         src.holder = key; src.holderColorOnly = false;
         static bool noClear = std::getenv("NIER_NO_CLEAR_ALIAS") != nullptr;  // A/B: comportamento antigo (conteúdo antigo do ping-pong)
         if (!noClear) src.clearedFrame = ~0ull;  // o próximo desenho no alvo limpa: entrar sem limpar recarrega os tiles
@@ -2672,7 +2700,7 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
         BindFbo(dst.fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst.texture, 0);
         BindFbo(src.fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src.texture, 0);
         if (g_discardColor) { static const GLenum att[] = {GL_COLOR_ATTACHMENT0}; g_discardColor(GL_FRAMEBUFFER, 1, att); }
-        dst.from3D = src.drew3DFrame == g_frames.load();
+        dst.from3D = src.drew3DFrame == g_frames.load() || src.gameClearFrame == g_frames.load();
         src.holder = key; src.holderColorOnly = true;
         ++g_aliases;
       } else if (src.holder && src.holder != key) {
@@ -2714,15 +2742,17 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
   if (!(c.flags & 4) && c.fetch != SIZE_MAX) { auto t = xenos::DecodeFetch(f.blob.data() + c.fetch); ReadbackSmallResolve(c, srcKey, t, c.level); }
   // Resolve com limpeza (D3DRESOLVE_CLEARRENDERTARGET 0x100 / CLEARDEPTHSTENCIL 0x200, a confirmar).
   if (clears) {
-    Target& src = CurrentTarget(state, false);
-    BindFbo(src.fbo);
-    g_gl.fixedValid = false;
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(1, 1, 1, 1);
-    glDepthMask(GL_TRUE);
-    glClearColor(((c.argb >> 16) & 255) / 255.f, ((c.argb >> 8) & 255) / 255.f, (c.argb & 255) / 255.f, (c.argb >> 24) / 255.f);
-    glClearDepthf(1.0f);
-    glClear(((c.flags & 0x100) ? GL_COLOR_BUFFER_BIT : 0) | ((c.flags & 0x200) ? GL_DEPTH_BUFFER_BIT : 0));
+    Target& src = g_targets[srcKey];
+    static const bool abNoFresh = std::getenv("NIER_AB_NO_CLEARFRESH") != nullptr;
+    if ((c.flags & 0x100) && c.fetch == SIZE_MAX && !abNoFresh) src.gameClearFrame = g_frames.load();  // ClearF do jogo: a tela resolvida depois vale para a interface
+    if (std::getenv("NIER_TRACE_RESOLVE")) std::fprintf(stderr, "[nier-clear-replay] alvo %016llX fbo %u tex %u holder %016llX flags %X argb %08X\n", (unsigned long long)srcKey, src.fbo, src.texture, (unsigned long long)src.holder, c.flags, c.argb);
+    const uint32_t prev = src.pendClear ? src.pendFlags : 0;
+    src.pendClear = true; src.pendArgb = c.argb; src.pendFlags = (c.flags & 0x300) | prev;  // limpezas seguidas: soma cor e Z
+    src.pendHasRect = c.hasRect && c.fetch == SIZE_MAX; if (src.pendHasRect) std::memcpy(src.pendRect, c.rect, sizeof c.rect);
+    // Limpeza de cor do alvo inteiro: o conteúdo mais novo volta a ser o do próprio alvo. Sem isso, depois de uma troca
+    // de textura no Resolve (holder), o Resolve seguinte copiava a tela antiga em vez da limpa (logos sem o fundo branco).
+    const bool partial = src.pendHasRect && src.w && (c.rect[0] > 0 || c.rect[1] > 0 || c.rect[2] * s < src.w - 1 || c.rect[3] * s < src.h - 1);
+    if ((c.flags & 0x100) && !partial) { src.holder = 0; src.holderColorOnly = false; src.lastCopy = 0; }
   }
 }
 
@@ -3017,6 +3047,7 @@ bool LoadFrameDump(const char* path, Frame& frame) {
 }
 uint32_t ReplayFrameCore(Frame& work) {
   g_mainTarget = 0;
+  for (auto& [k, t] : g_targets) t.pendClear = false;  // limpeza pendente não atravessa o quadro
   g_runIdx = 0;
   { static uint32_t n = 0; g_covFrame = (n++ & 7) == 0; }
   uint32_t frameDraws = 0;
@@ -3037,6 +3068,11 @@ uint32_t ReplayFrameCore(Frame& work) {
     const Cmd& c = work.cmds[i];
     if (c.kind == Kind::Resolve && g_abMode == 3) continue;
     if (g_runOpen && c.kind != Kind::Draw) RunClose(work);
+    if (c.kind == Kind::Resolve && std::getenv("NIER_TRACE_RESOLVE")) { static int n = 0; if (n++ < 40) { auto tf = c.fetch != SIZE_MAX ? xenos::DecodeFetch(work.blob.data() + c.fetch) : xenos::TextureFetch{}; const uint8_t* st = work.blob.data() + c.state; std::fprintf(stderr, "[nier-resolve-trace] cmd %zu flags %08X argb %08X destino base %08X %ux%u fmt %u | origem surf %08X color %08X | direto %d mantém %d\n", i, c.flags, c.argb, tf.base, tf.width, tf.height, unsigned(tf.format), BE32(Field(st, kSurfaceInfo)), BE32(Field(st, kColorInfo)), int(g_resolveDirect[i]), int(g_resolveKeep[i])); } }
+    static const bool abSkipClearF = std::getenv("NIER_AB_SKIP_CLEARF") != nullptr;  // A/B: ignora as limpezas do jogo na reprodução
+    if (abSkipClearF && c.kind == Kind::Resolve && c.fetch == SIZE_MAX && (c.flags & 0x300)) continue;
+    static const int abSkipIdx = std::getenv("NIER_AB_SKIP_CMD") ? std::atoi(std::getenv("NIER_AB_SKIP_CMD")) : -1;
+    if (int(i) == abSkipIdx) continue;
     if (c.kind == Kind::Resolve) { auto tr0 = Clock::now(); ReplayResolve(work, c, g_resolveDirect[i] != 0, int(g_resolveKeep[i])); ++g_resolves; g_pResolve += Ms(tr0, Clock::now()); }
     else if (c.kind == Kind::Skip) Skip(c.skipReason);
     else {
@@ -3068,6 +3104,8 @@ uint32_t ReplayFrameCore(Frame& work) {
       }
       if (traceDraw && int(frameDraws) + 1 == traceDraw) {
         const uint8_t* stt = work.blob.data() + c.state;
+        if (c.up) for (uint32_t in = 0; in < c.inputCount && in < 4; ++in) if (c.inputs[in]) { const float* v = reinterpret_cast<const float*>(work.blob.data() + c.inputs[in]); std::fprintf(stderr, "[nier-trace]   entrada %u: %g %g %g %g | %g %g %g %g\n", in, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]); }
+        { std::string vsrc = c.vs->source; size_t m = vsrc.find("void main"); std::fprintf(stderr, "[nier-trace] VS:\n%s\n", m != std::string::npos ? vsrc.substr(m, 1500).c_str() : ""); }
         std::fprintf(stderr, "[nier-trace] desenho %d: vs %016llX ps %016llX classe %u up %d idx %u vtx %u colorControl %08X blend %08X depth %08X redirect %016llX\n", traceDraw,
                      (unsigned long long)c.vs->key, (unsigned long long)c.ps->key, cls, int(c.up), c.indexCount, c.vertexCount, BE32(Field(stt, kColorControl)), BE32(Field(stt, kBlendControl)), BE32(Field(stt, kDepthControl)), (unsigned long long)g_redirects[i].key);
         for (int t = 0; t < 32; ++t) if (c.ps->textureMask & (1u << t)) {
@@ -3713,6 +3751,15 @@ void RecordResolve(uint32_t device, uint32_t flags, const int32_t* rect, uint32_
   g_building.cmds.push_back(c);
 }
 
+// ClearF(dev, flags, rect*, cor RGBA*, Z, stencil) do jogo: vira um comando de limpeza (mesmo caminho do Resolve com
+// limpeza, sem destino). Bandeiras do XDK 360: 0xF = alvos de cor, 0x10 = Z, 0x20 = stencil (ignorado).
+void RecordClear(uint32_t device, uint32_t flags, const int32_t* rect, uint32_t argb) {
+  uint32_t f = ((flags & 0xF) ? 0x100u : 0u) | ((flags & 0x10) ? 0x200u : 0u);  // stencil sozinho (0x20): o renderer não usa stencil
+  static int logged = 0;
+  if (logged < 400 && std::getenv("NIER_TRACE_CLEAR") && (argb & 0xFFFFFF)) { ++logged; std::fprintf(stderr, "[nier-clear] quadro %llu flags %08X cor %08X rect %s\n", (unsigned long long)g_frames.load(), flags, argb, rect ? "sim" : "não"); }
+  if (!f) return;
+  RecordResolve(device, f, rect, 0, argb, 0);
+}
 void RecordPresentInterval(uint32_t interval) { g_interval = interval; }
 
 void DriveTestInput(uint64_t frame);  // test_input.cpp
