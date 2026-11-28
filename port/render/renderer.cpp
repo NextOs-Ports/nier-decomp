@@ -2668,7 +2668,13 @@ bool FrameDumpWanted(const Frame& work) {
   static Clock::time_point start = Clock::now();
   static double at = std::getenv("NIER_FRAME_DUMP_AT") ? std::atof(std::getenv("NIER_FRAME_DUMP_AT")) : 0.0;
   static size_t minDraws = std::getenv("NIER_FRAME_DUMP_DRAWS") ? size_t(std::atoi(std::getenv("NIER_FRAME_DUMP_DRAWS"))) : 50;
-  if (std::chrono::duration<double>(Clock::now() - start).count() < at) return false;
+  // NIER_FRAME_DUMP_SLOW=ms: depois de AT, grava o 1º quadro com média dos últimos 10 intervalos >= ms (cena pesada)
+  static const double slow = std::getenv("NIER_FRAME_DUMP_SLOW") ? std::atof(std::getenv("NIER_FRAME_DUMP_SLOW")) : 0.0;
+  static Clock::time_point last = Clock::now(); static double avg = 0;
+  const Clock::time_point now = Clock::now();
+  avg = avg * 0.9 + std::chrono::duration<double, std::milli>(now - last).count() * 0.1; last = now;
+  if (std::chrono::duration<double>(now - start).count() < at) return false;
+  if (slow > 0 && avg < slow) return false;
   size_t d = 0; for (const auto& c : work.cmds) if (c.kind == Kind::Draw && !c.up) ++d;
   return d >= minDraws;
 }
