@@ -46,7 +46,9 @@ int main(int argc, char** argv) {
       double c0 = cpuNow(); auto w0 = Clock::now();
       one();
       double c1 = cpuNow(); auto w1 = Clock::now();
-      glFinish();  // LEVE_OK: banco — espera da GPU por quadro
+      // NIER_BENCH_VAZAO=1: sem glFinish por quadro (CPU e GPU em paralelo, como no jogo): mede a vazão
+      static const bool vazao = std::getenv("NIER_BENCH_VAZAO") != nullptr;
+      if (!vazao) glFinish();  // LEVE_OK: banco — espera da GPU por quadro
       auto w2 = Clock::now();
       cpuSum += c1 - c0; gpuSum += std::chrono::duration<double, std::milli>(w2 - w1).count(); ++frames;
       (void)w0;

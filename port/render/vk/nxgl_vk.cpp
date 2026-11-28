@@ -2,6 +2,7 @@
 #include "nxgl_vk.h"
 
 #include "essl_vk.h"
+#include "nxgl_display.h"
 
 #include <vulkan/vulkan.h>
 #define VMA_IMPLEMENTATION
@@ -146,6 +147,8 @@ struct GTex {
   VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
   GLint minF = GL_NEAREST_MIPMAP_LINEAR, magF = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT;
   bool wantMips = false;
+  bool transfer = true;                        // imagem criada com uso de cópia (alvos de render nascem sem: AFBC)
+  bool needTransfer = false;                   // alvo que já precisou de cópia: recria com o uso
   bool hasContent = false;                     // algo foi escrito (upload/desenho/limpeza)
   bool discarded = false;                      // conteúdo indefinido (DiscardFramebuffer): próximo passe não carrega
   std::vector<std::vector<uint8_t>> pending;   // níveis enviados antes da imagem existir
@@ -251,24 +254,47 @@ void BeginRecording() {
   g_preUsed = false;
 }
 
-void Barrier(VkCommandBuffer cb, GTex& t, VkImageLayout to) {
-  if (t.layout == to && to != VK_IMAGE_LAYOUT_GENERAL) {
-    // mesma disposição: ainda é preciso ordem de memória (ex.: escrita do passe anterior -> leitura)
+// Estágios/acessos por disposição. Numa GPU tiler a barreira não pode esperar o estágio de vértices à toa: o passe
+// seguinte já roda os vértices enquanto o anterior termina os pixels (o driver GLES faz isso sozinho).
+void LayoutUse(VkImageLayout l, bool src, VkPipelineStageFlags& stage, VkAccessFlags& access) {
+  switch (l) {
+    case VK_IMAGE_LAYOUT_UNDEFINED: stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; access = 0; break;
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+      stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      access = src ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT); break;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+      stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+      access = src ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT); break;
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+      stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; access = src ? 0 : VK_ACCESS_SHADER_READ_BIT; break;
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: stage = VK_PIPELINE_STAGE_TRANSFER_BIT; access = src ? 0 : VK_ACCESS_TRANSFER_READ_BIT; break;
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: stage = VK_PIPELINE_STAGE_TRANSFER_BIT; access = VK_ACCESS_TRANSFER_WRITE_BIT; break;
+    default:  // GENERAL (realimentação)
+      stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | (src ? 0 : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
   }
+}
+
+void Barrier(VkCommandBuffer cb, GTex& t, VkImageLayout to) {
+  static const bool wide = Env("NXGL_WIDE_BARRIERS");  // A/B: barreira larga antiga (todos os estágios)
   VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-  b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+  VkPipelineStageFlags srcStage, dstStage;
+  LayoutUse(t.layout, true, srcStage, b.srcAccessMask);
+  LayoutUse(to, false, dstStage, b.dstAccessMask);
+  if (t.layout == to && to == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return;  // leitura -> leitura: nada a ordenar
+  if (wide) {
+    srcStage = dstStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+    b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+  }
   b.oldLayout = t.layout;
   b.newLayout = to;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = t.img;
   b.subresourceRange = {t.depth ? V.depthAspect : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT), 0, t.levels, 0, 1};
-  VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
-  vkCmdPipelineBarrier(cb, stages, stages, 0, 0, nullptr, 0, nullptr, 1, &b);
+  vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
   t.layout = to;
 }
 
@@ -318,7 +344,12 @@ void Realize(GTex& t) {
   VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ci.imageType = VK_IMAGE_TYPE_2D; ci.format = t.fmt; ci.extent = {t.w, t.h, 1};
   ci.mipLevels = t.levels; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+  // Alvo de render (sem dados enviados) nasce só com amostragem + anexo: o uso de cópia pode tirar a compressão AFBC
+  // da Mali. Quem precisar de cópia depois (leitura da exposição, cópia de tela) é recriado com o uso (EnsureTransfer).
+  static const bool rtTransfer = Env("NXGL_RT_TRANSFER");
+  const bool rt = t.pending.empty() || t.pending[0].empty();
+  t.transfer = !rt || t.needTransfer || rtTransfer;
+  ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | (t.transfer ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) |
              (t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
   ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VmaAllocationCreateInfo ai{}; ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -373,6 +404,18 @@ void Realize(GTex& t) {
   t.pending.clear(); t.pendingDims.clear();
 }
 
+// Alvo sem uso de cópia que precisa de cópia: recria a imagem com o uso (o conteúdo desse quadro se perde, 1 vez).
+bool TexInOpenPass(GLuint id);
+void EnsureTransfer(GLuint id, GTex& t) {
+  if (!t.img || t.transfer) return;
+  if (TexInOpenPass(id)) FlushPass();
+  t.needTransfer = true;
+  DestroyTexImage(t);
+  t.hasContent = false;
+  Realize(t);
+  static int n = 0; if (n++ < 8) std::fprintf(stderr, "[nxgl] alvo %u %ux%u recriado com uso de cópia\n", id, t.w, t.h);
+}
+
 bool TexInOpenPass(GLuint id) {
   if (!P.open) return false;
   if (P.colorTex == id || P.depthTex == id) return true;
@@ -405,6 +448,7 @@ bool ConvertUpload(GLenum format, GLenum type, uint32_t w, uint32_t h, const voi
 }
 
 void UploadLevel(GTex& t, GLuint id, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, const std::vector<uint8_t>& data) {
+  EnsureTransfer(id, t);
   // textura ainda não tocada nesta submissão e fora do passe aberto: envio no buffer "pre" (sem quebrar passe)
   bool inline_ = t.useBatch == g_batch || TexInOpenPass(id);
   if (TexInOpenPass(id)) FlushPass();
@@ -464,7 +508,7 @@ VkRenderPass GetRenderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp cl
   dep[0].srcStageMask = all | VK_PIPELINE_STAGE_TRANSFER_BIT; dep[0].dstStageMask = all;
   dep[0].srcAccessMask = acc | VK_ACCESS_TRANSFER_WRITE_BIT; dep[0].dstAccessMask = acc | VK_ACCESS_SHADER_READ_BIT;
   dep[1].srcSubpass = 0; dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-  dep[1].srcStageMask = all; dep[1].dstStageMask = all | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+  dep[1].srcStageMask = all; dep[1].dstStageMask = all | VK_PIPELINE_STAGE_TRANSFER_BIT;
   dep[1].srcAccessMask = acc; dep[1].dstAccessMask = acc | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
   VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
   ci.attachmentCount = n; ci.pAttachments = a; ci.subpassCount = 1; ci.pSubpasses = &sp; ci.dependencyCount = 2; ci.pDependencies = dep;
@@ -758,7 +802,39 @@ void ResetSlot(Slot& s) {
 }
 
 void EndFrame() {
+  // Aquário: o quadro padrão (convenção GL, linha 0 = base) vai para o buffer de tela desvirado
+  uint32_t scanIndex = 0; bool scan = false;
+  if (nxgl::display::Active()) {
+    FlushPass();
+    BeginRecording();
+    auto bit = g_texs.find(kBackbuffer);
+    if (bit != g_texs.end() && bit->second.img) {
+      GTex& bb = bit->second;
+      EnsureTransfer(kBackbuffer, bb);
+      VkImage dst = nxgl::display::Next(scanIndex);
+      VkCommandBuffer cb = Cur().main;
+      Barrier(cb, bb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+      VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = dst;
+      b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+      VkImageBlit bl{};
+      bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      bl.srcOffsets[0] = {0, int32_t(bb.h), 0}; bl.srcOffsets[1] = {int32_t(bb.w), 0, 1};  // desvira
+      bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      bl.dstOffsets[1] = {int32_t(nxgl::display::Width()), int32_t(nxgl::display::Height()), 1};
+      vkCmdBlitImage(cb, bb.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+      b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+      b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+      bb.useBatch = g_batch;
+      scan = true;
+    }
+  }
   Submit(false);
+  if (scan) nxgl::display::Present(scanIndex);
   g_cur = (g_cur + 1) % kSlots;
   ++g_frameSerial;
   ResetSlot(Cur());
@@ -1035,6 +1111,8 @@ void InitDevice() {
   if (V.ready) return;
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "NieR nxgl"; app.apiVersion = VK_API_VERSION_1_1;
+  const bool wantDisplay = nxgl::display::Wanted();
+  if (wantDisplay) nxgl::display::Acquire();  // DRM master antes do driver Vulkan abrir o card0
   std::vector<const char*> layers, exts;
   bool validate = Env("NXGL_VALIDATE");
   if (validate) { layers.push_back("VK_LAYER_KHRONOS_validation"); exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME); }
@@ -1074,8 +1152,11 @@ void InitDevice() {
   VkPhysicalDeviceFeatures feat{};
   VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.pEnabledFeatures = &feat;
+  uint32_t nde = 0; const char* const* de = wantDisplay ? nxgl::display::DeviceExtensions(nde) : nullptr;
+  di.enabledExtensionCount = nde; di.ppEnabledExtensionNames = de;
   VKCHECK(vkCreateDevice(V.phys, &di, nullptr, &V.dev));
   vkGetDeviceQueue(V.dev, V.qfam, 0, &V.queue);
+  if (wantDisplay && !nxgl::display::Create(V.phys, V.dev, V.queue)) std::fprintf(stderr, "[nxgl] ponte de tela indisponível: sem imagem na TV\n");
   VmaAllocatorCreateInfo ai{};
   ai.physicalDevice = V.phys; ai.device = V.dev; ai.instance = V.inst; ai.vulkanApiVersion = VK_API_VERSION_1_1;
   ai.preferredLargeHeapBlockSize = 8ull << 20;  // Aquário: blocos de 8 MB (o padrão de 256 MB comprometia tudo)
@@ -1142,6 +1223,7 @@ void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_
   FlushPass();
   BeginRecording();
   Realize(src);
+  EnsureTransfer(sit->first, src);
   if (!src.img) return;
   VkCommandBuffer cb = Cur().main;
   Barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1262,6 +1344,7 @@ void nxglCopyTexSubImage2D(GLenum, GLint level, GLint xoff, GLint yoff, GLint x,
   FlushPass();
   BeginRecording();
   Realize(src); Realize(*dst);
+  EnsureTransfer(srcId, src); EnsureTransfer(S.tex[S.unit], *dst);
   if (!src.img || !dst->img) return;
   VkCommandBuffer cb = Cur().main;
   Barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1474,6 +1557,7 @@ void nxglReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum, GLenum, void
   FlushPass();
   BeginRecording();
   Realize(src);
+  EnsureTransfer(sit->first, src);
   if (!src.img) { std::memset(pixels, 0, size_t(w) * h * 4); return; }
   VkCommandBuffer cb = Cur().main;
   Barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1571,6 +1655,7 @@ EGLSurface nxeglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint* attrs)
   for (const EGLint* a = attrs; a && *a != EGL_NONE; a += 2) { if (a[0] == EGL_WIDTH) g_pbW = uint32_t(a[1]); if (a[0] == EGL_HEIGHT) g_pbH = uint32_t(a[1]); }
   GTex& bb = g_texs[kBackbuffer];
   bb.w = g_pbW; bb.h = g_pbH; bb.fmt = VK_FORMAT_R8G8B8A8_UNORM;
+  bb.needTransfer = true;  // sempre copiado (tela/captura)
   return reinterpret_cast<EGLSurface>(2);
 }
 EGLContext nxeglCreateContext(EGLDisplay, EGLConfig, EGLContext, const EGLint*) { return reinterpret_cast<EGLContext>(3); }
