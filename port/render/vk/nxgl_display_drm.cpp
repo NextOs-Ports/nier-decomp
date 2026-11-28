@@ -156,10 +156,11 @@ void Acquire() {
 
 const char* const* DeviceExtensions(uint32_t& n) { n = uint32_t(sizeof kExtensions / sizeof kExtensions[0]); return kExtensions; }
 
-bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue) {
+bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue, uint32_t w, uint32_t h) {
   Acquire();
   if (g_fd < 0) return false;
   g_dev = dev; g_queue = queue;
+  g_w = w; g_h = h;  // buffers de tela do tamanho do quadro apresentado: o plano amplia para a TV de graça
   if (const char* w = std::getenv("NXVK_WIDTH")) g_w = uint32_t(std::atoi(w));
   if (const char* h = std::getenv("NXVK_HEIGHT")) g_h = uint32_t(std::atoi(h));
   if (g_w < 640 || g_h < 360) { g_w = 1280; g_h = 720; }

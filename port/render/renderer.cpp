@@ -2372,6 +2372,9 @@ void AuditBufferImage(const Frame& work) {
 void PresentToWindow() {
   auto it = g_targets.find(g_mainTarget);
   int ww = 1280, wh = 720;
+#ifdef NIER_RENDER_VULKAN
+  nxgl::PresentSize(ww, wh);
+#endif
   if (!UsingPbuffer()) SDL_GetWindowSizeInPixels(g_window, &ww, &wh);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, ww, wh);

@@ -115,11 +115,12 @@ namespace nxgl {
 // Medidas do driver (por janela de log do renderizador).
 struct Stats {
   uint64_t passes = 0, draws = 0, pipelinesCreated = 0, descriptorSets = 0, uniformBytes = 0, uploadBytes = 0;
-  uint64_t readbacks = 0, submits = 0;
+  uint64_t readbacks = 0, submits = 0, depthElided = 0, loadsElided = 0;
   double gpuWaitMs = 0;  // espera de cerca (quadro em voo / readback)
 };
 Stats TakeStats();
 const char* DeviceName();
+void PresentSize(int& w, int& h);  // quadro padrão (o renderer apresenta nele): 640x360 na Mali, 1280x720 no PC
 // glReadPixels sem esperar a GPU: copia (RGBA8) do FBO ligado e chama `done` na thread de render quando o quadro dessa
 // cópia terminar na GPU (1-2 quadros depois). Para leituras que toleram atraso (exposição automática).
 void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done);

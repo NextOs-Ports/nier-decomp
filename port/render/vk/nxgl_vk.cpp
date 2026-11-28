@@ -58,6 +58,10 @@ struct Device {
 } V;
 
 nxgl::Stats g_stats;
+bool GpuProfile() { static bool on = std::getenv("NXGL_GPU_PROFILE") != nullptr; return on; }
+constexpr uint32_t kMaxQueries = 1024;
+struct ProfAcc { double ms = 0; uint64_t n = 0; uint32_t w = 0, h = 0, draws = 0, prog = 0; bool cc = false, cd = false, d = false; };
+std::vector<ProfAcc> g_prof; double g_profFrameMs = 0; uint64_t g_profFrames = 0;
 
 // ------------------------------------------------------------------------------------------------ anéis por quadro
 struct Ring {
@@ -79,6 +83,10 @@ struct Slot {
   std::vector<std::function<void()>> deletions;
   std::vector<std::pair<VkBuffer, VmaAllocation>> overflow;
   std::unordered_map<uint64_t, VkDescriptorSet> setCache;
+  VkQueryPool queries = VK_NULL_HANDLE;   // NXGL_GPU_PROFILE: carimbo de tempo no fim de cada passe
+  struct PassInfo { uint32_t w, h, draws; bool clearColor, clearDepth, depth; uint32_t query; uint32_t prog; };
+  std::vector<PassInfo> passInfo;
+  uint32_t queryCount = 0;
   struct Readback { const uint8_t* ptr; std::function<void(const uint8_t*)> done; };
   std::vector<Readback> readbacks;  // entregues quando a cerca do quadro passar
 };
@@ -190,6 +198,7 @@ std::unordered_map<GLuint, GProg> g_progs;
 GLuint g_nextName = 1;
 constexpr GLuint kBackbuffer = 0xFFFF0000u;
 uint64_t g_frameSerial = 1;
+uint32_t g_passInFrame = 0;  // índice do passe no quadro (perfil/medida)
 
 // ------------------------------------------------------------------------------------------------ estado GL
 struct Attrib { bool enabled = false; GLint size = 4; GLenum type = GL_FLOAT; bool norm = false; GLsizei stride = 0; GLuint buffer = 0; uintptr_t offset = 0; };
@@ -210,7 +219,16 @@ struct State {
 } S;
 
 // ------------------------------------------------------------------------------------------------ passes
+struct PipeKey {
+  uint32_t prog;
+  uint8_t topo, blend, colorMask, depthTest, depthWrite, depthFunc, cull, front;
+  uint8_t srcRGB, dstRGB, srcA, dstA, eqRGB, eqA, nattr, pad;
+  VkFormat color, depth;
+  struct { uint8_t loc; uint8_t dummy; uint16_t stride; VkFormat fmt; } attr[16];
+};
+struct GProg;
 struct DrawOp {
+  PipeKey key; GProg* prog;  // pipeline resolvido ao fechar o passe (anexos finais conhecidos)
   VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSet texSet;
   uint32_t uboOff[2];
   uint32_t nvb; VkBuffer vb[16]; VkDeviceSize vbo[16];
@@ -250,6 +268,11 @@ void BeginRecording() {
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   VKCHECK(vkBeginCommandBuffer(s.pre, &bi));
   VKCHECK(vkBeginCommandBuffer(s.main, &bi));
+  if (GpuProfile() && s.queries && s.queryCount == 0) {
+    vkCmdResetQueryPool(s.main, s.queries, 0, kMaxQueries);
+    vkCmdWriteTimestamp(s.main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.queries, 0);
+    s.queryCount = 1;
+  }
   g_recording = true;
   g_preUsed = false;
 }
@@ -568,13 +591,7 @@ uint32_t AttribBytes(const Attrib& a) {
   return 4 * c;
 }
 
-struct PipeKey {
-  uint32_t prog;
-  uint8_t topo, blend, colorMask, depthTest, depthWrite, depthFunc, cull, front;
-  uint8_t srcRGB, dstRGB, srcA, dstA, eqRGB, eqA, nattr, pad;
-  VkFormat color, depth;
-  struct { uint8_t loc; uint8_t dummy; uint16_t stride; VkFormat fmt; } attr[16];
-};
+
 
 VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
   std::string k(reinterpret_cast<const char*>(&key), sizeof key);
@@ -777,8 +794,34 @@ void Submit(bool wait) {
   }
 }
 
+void ReadProfile(Slot& s) {
+  if (!s.queries || s.queryCount < 2) { s.queryCount = 0; s.passInfo.clear(); return; }
+  std::vector<uint64_t> ts(s.queryCount);
+  if (vkGetQueryPoolResults(V.dev, s.queries, 0, s.queryCount, ts.size() * 8, ts.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    const double tick = V.props.limits.timestampPeriod / 1e6;  // ns -> ms
+    if (g_prof.size() < s.passInfo.size()) g_prof.resize(s.passInfo.size());
+    for (size_t i = 0; i < s.passInfo.size(); ++i) {
+      const auto& pi = s.passInfo[i];
+      double ms = double(ts[pi.query] - ts[pi.query - 1]) * tick;
+      auto& a = g_prof[i]; a.ms += ms; ++a.n; a.w = pi.w; a.h = pi.h; a.draws = pi.draws; a.cc = pi.clearColor; a.cd = pi.clearDepth; a.d = pi.depth; a.prog = pi.prog;
+    }
+    g_profFrameMs += double(ts[s.queryCount - 1] - ts[0]) * tick; ++g_profFrames;
+    if (g_profFrames >= 60) {
+      std::vector<size_t> idx(g_prof.size()); for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+      std::sort(idx.begin(), idx.end(), [](size_t a, size_t b) { return g_prof[a].ms > g_prof[b].ms; });
+      std::fprintf(stderr, "[nxgl-gpu] %.2f ms/quadro de GPU em %zu passes; maiores:", g_profFrameMs / double(g_profFrames), g_prof.size());
+      for (size_t k = 0; k < idx.size() && k < 12; ++k) { const auto& a = g_prof[idx[k]]; if (!a.n) continue;
+        std::fprintf(stderr, " | #%zu %ux%u %ud p%u %s%s%s %.2f", idx[k], a.w, a.h, a.draws, a.prog, a.d ? "Z" : "", a.cc ? "c" : "", a.cd ? "z" : "", a.ms / double(a.n)); }
+      std::fprintf(stderr, "\n");
+      g_prof.clear(); g_profFrameMs = 0; g_profFrames = 0;
+    }
+  }
+  s.queryCount = 0; s.passInfo.clear();
+}
+
 void ResetSlot(Slot& s) {
   WaitSlot(s);
+  if (GpuProfile()) ReadProfile(s);
   if (!s.readbacks.empty()) {
     vmaInvalidateAllocation(V.vma, s.stream.alloc, 0, VK_WHOLE_SIZE);
     auto rb = std::move(s.readbacks); s.readbacks.clear();
@@ -802,6 +845,20 @@ void ResetSlot(Slot& s) {
 }
 
 void EndFrame() {
+  struct ResetPassIndex { ~ResetPassIndex() { g_passInFrame = 0; } } resetPassIndex;
+  {  // resumo do driver a cada 120 quadros
+    static uint64_t frames = 0; static nxgl::Stats acc;
+    acc.passes += g_stats.passes; acc.draws += g_stats.draws; acc.pipelinesCreated += g_stats.pipelinesCreated; acc.descriptorSets += g_stats.descriptorSets;
+    acc.uniformBytes += g_stats.uniformBytes; acc.uploadBytes += g_stats.uploadBytes; acc.readbacks += g_stats.readbacks; acc.submits += g_stats.submits;
+    acc.gpuWaitMs += g_stats.gpuWaitMs; acc.depthElided += g_stats.depthElided; acc.loadsElided += g_stats.loadsElided;
+    g_stats = nxgl::Stats{};
+    if (++frames == 120) {
+      const double f = 120.0;
+      std::fprintf(stderr, "[nxgl] por quadro: %.1f passes, %.0f desenhos, %.1f cargas de cor evitadas, %.1f profundidades retiradas, %.1f conjuntos de descritores, %.0f KB uniformes, %.0f KB envio, %.1f submissões, %.1f leituras; pipelines novos %llu; espera de cerca %.2f ms\n",
+                   acc.passes / f, acc.draws / f, acc.loadsElided / f, acc.depthElided / f, acc.descriptorSets / f, acc.uniformBytes / f / 1024, acc.uploadBytes / f / 1024, acc.submits / f, acc.readbacks / f, (unsigned long long)acc.pipelinesCreated, acc.gpuWaitMs / f);
+      frames = 0; acc = nxgl::Stats{};
+    }
+  }
   // Aquário: o quadro padrão (convenção GL, linha 0 = base) vai para o buffer de tela desvirado
   uint32_t scanIndex = 0; bool scan = false;
   if (nxgl::display::Active()) {
@@ -860,6 +917,31 @@ void FlushPass() {
     if (t.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) Barrier(cb, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     t.useBatch = g_batch;
   }
+  // Passe que não testa profundidade nem limpa profundidade (pós-processo de tela cheia com o Z do jogo ligado):
+  // sai sem o anexo de profundidade — nada de carregar/gravar o Z da memória à toa. NXGL_KEEP_DEPTH=1 desliga.
+  static const bool keepDepth = Env("NXGL_KEEP_DEPTH");
+  if (depth && !keepDepth && !P.depthGeneral && P.depthLoad != VK_ATTACHMENT_LOAD_OP_CLEAR) {
+    bool uses = false;
+    for (const Op& o : P.ops) if (o.draw ? o.d.key.depthTest : (o.c.n == 2 || o.c.att[0].aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT)) { uses = true; break; }
+    if (!uses && color) { depth = nullptr; ++g_stats.depthElided; }
+  }
+  for (Op& o : P.ops) if (o.draw) {
+    if (!depth) o.d.key.depth = VK_FORMAT_UNDEFINED;
+    o.d.pipe = GetPipeline(*o.d.prog, o.d.key);
+  }
+  // Primeiro desenho do passe cobre o alvo inteiro, opaco (sem mistura, máscara cheia, sem teste de profundidade,
+  // viewport e tesoura do alvo todo, quad/triângulo de tela): o conteúdo antigo não precisa ser carregado da memória.
+  // NXGL_LOAD_ALWAYS=1 desliga.
+  static const bool loadAlways = Env("NXGL_LOAD_ALWAYS");
+  if (!loadAlways && P.colorLoad == VK_ATTACHMENT_LOAD_OP_LOAD && !P.ops.empty() && P.ops[0].draw) {
+    const DrawOp& d0 = P.ops[0].d;
+    const bool fullVp = d0.vp.x <= 0 && d0.vp.y <= 0 && d0.vp.x + d0.vp.width >= float(P.w) && d0.vp.y + d0.vp.height >= float(P.h);
+    const bool fullSc = d0.sc.offset.x == 0 && d0.sc.offset.y == 0 && d0.sc.extent.width >= P.w && d0.sc.extent.height >= P.h;
+    const bool quad = !d0.indexed && (d0.count == 4 || d0.count == 3 || d0.count == 6);
+    if (fullVp && fullSc && quad && !d0.key.blend && d0.key.colorMask == 0xF && !d0.key.depthTest && d0.key.cull == VK_CULL_MODE_NONE) {
+      P.colorLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE; ++g_stats.loadsElided;
+    }
+  }
   // anexos
   VkAttachmentLoadOp cl = P.colorLoad, dl = P.depthLoad;
   if (color) {
@@ -908,9 +990,15 @@ void FlushPass() {
   VkPipelineLayout lastLayout = VK_NULL_HANDLE;
   VkViewport lastVp{-1, -1, -1, -1, -1, -1}; VkRect2D lastSc{{-1, -1}, {0, 0}};
   VkDescriptorSet ubo = Cur().uboSet;
+  // NXGL_SKIP_PASS=i,j,...: desenhos dos passes i, j (índice no quadro) não são enviados (medida por subtração)
+  static std::vector<int> skipPasses = [] { std::vector<int> v; if (const char* e = std::getenv("NXGL_SKIP_PASS")) for (const char* p = e; *p;) { v.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; } return v; }();
+  const bool skipThis = !skipPasses.empty() && std::find(skipPasses.begin(), skipPasses.end(), int(g_passInFrame)) != skipPasses.end();
+  ++g_passInFrame;
   for (const Op& op : P.ops) {
+    if (skipThis) break;
     if (!op.draw) { vkCmdClearAttachments(cb, op.c.n, op.c.att, 1, &op.c.rect); continue; }
     const DrawOp& d = op.d;
+    if (!d.pipe) continue;
     if (d.pipe != lastPipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipe); lastPipe = d.pipe; }
     if (std::memcmp(&d.vp, &lastVp, sizeof lastVp)) { vkCmdSetViewport(cb, 0, 1, &d.vp); lastVp = d.vp; }
     if (std::memcmp(&d.sc, &lastSc, sizeof lastSc)) { vkCmdSetScissor(cb, 0, 1, &d.sc); lastSc = d.sc; }
@@ -927,6 +1015,13 @@ void FlushPass() {
     ++g_stats.draws;
   }
   vkCmdEndRenderPass(cb);
+  if (GpuProfile() && Cur().queries && Cur().queryCount < kMaxQueries) {
+    Slot& sl = Cur();
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sl.queries, sl.queryCount);
+    uint32_t nd = 0, prog = 0; for (const Op& o : P.ops) { nd += o.draw; if (o.draw && !prog) prog = o.d.key.prog; }
+    sl.passInfo.push_back({P.w, P.h, nd, cl == VK_ATTACHMENT_LOAD_OP_CLEAR, dl == VK_ATTACHMENT_LOAD_OP_CLEAR, depth != nullptr, sl.queryCount, prog});
+    ++sl.queryCount;
+  }
   if (color) color->layout = P.colorGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   if (depth) depth->layout = P.depthGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
   P.ops.clear(); P.sampled.clear();
@@ -1011,9 +1106,8 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
     ++key.nattr;
   }
   d.nvb = key.nattr;
-  d.pipe = GetPipeline(p, key);
+  d.key = key; d.prog = &p; d.pipe = VK_NULL_HANDLE;
   d.layout = p.layout;
-  if (!d.pipe) return;
   // uniformes: anel por quadro, só quando mudaram (ou quadro novo)
   Slot& s = Cur();
   VkDeviceSize ua = std::max<VkDeviceSize>(V.props.limits.minUniformBufferOffsetAlignment, 16);
@@ -1106,6 +1200,7 @@ void WriteUniform(GLint location, const float* f, const int* iv, uint32_t comps,
 }
 
 std::string g_strRenderer, g_strExtensions, g_strVersion;
+uint32_t g_presentW = 1280, g_presentH = 720;
 
 void InitDevice() {
   if (V.ready) return;
@@ -1156,7 +1251,13 @@ void InitDevice() {
   di.enabledExtensionCount = nde; di.ppEnabledExtensionNames = de;
   VKCHECK(vkCreateDevice(V.phys, &di, nullptr, &V.dev));
   vkGetDeviceQueue(V.dev, V.qfam, 0, &V.queue);
-  if (wantDisplay && !nxgl::display::Create(V.phys, V.dev, V.queue)) std::fprintf(stderr, "[nxgl] ponte de tela indisponível: sem imagem na TV\n");
+  // tamanho do quadro apresentado: na Mali 640x360 (o plano da tela amplia para a TV sem custo de GPU); no PC 1280x720
+  {
+    const bool maliDev = V.name.find("Mali") != std::string::npos;
+    g_presentW = std::getenv("NXGL_PRESENT_W") ? uint32_t(std::atoi(std::getenv("NXGL_PRESENT_W"))) : maliDev ? 640 : 1280;
+    g_presentH = std::getenv("NXGL_PRESENT_H") ? uint32_t(std::atoi(std::getenv("NXGL_PRESENT_H"))) : maliDev ? 360 : 720;
+  }
+  if (wantDisplay && !nxgl::display::Create(V.phys, V.dev, V.queue, g_presentW, g_presentH)) std::fprintf(stderr, "[nxgl] ponte de tela indisponível: sem imagem na TV\n");
   VmaAllocatorCreateInfo ai{};
   ai.physicalDevice = V.phys; ai.device = V.dev; ai.instance = V.inst; ai.vulkanApiVersion = VK_API_VERSION_1_1;
   ai.preferredLargeHeapBlockSize = 8ull << 20;  // Aquário: blocos de 8 MB (o padrão de 256 MB comprometia tudo)
@@ -1181,6 +1282,10 @@ void InitDevice() {
     VkCommandBuffer cbs[2]; VKCHECK(vkAllocateCommandBuffers(V.dev, &cai, cbs)); s.pre = cbs[0]; s.main = cbs[1];
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VKCHECK(vkCreateFence(V.dev, &fi, nullptr, &s.fence));
+    if (GpuProfile()) {
+      VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = kMaxQueries;
+      VKCHECK(vkCreateQueryPool(V.dev, &qi, nullptr, &s.queries));
+    }
     CreateRing(s.stream, 48ull << 20, kStreamUsage);
     CreateRing(s.uniform, 8ull << 20, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768}};
@@ -1214,6 +1319,7 @@ void InitDevice() {
 }  // namespace
 
 namespace nxgl {
+void PresentSize(int& w, int& h) { InitDevice(); w = int(g_presentW); h = int(g_presentH); }
 void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done) {
   if (w <= 0 || h <= 0) return;
   GFbo* f = nullptr; if (S.fbo) { auto it = g_fbos.find(S.fbo); if (it != g_fbos.end()) f = &it->second; }
@@ -1500,6 +1606,11 @@ void nxglLinkProgram(GLuint program) {
       if (lp != std::string::npos) { cv.source.replace(lp, at - lp, "layout(location = " + std::to_string(loc)); cv.inputMask |= 1u << loc; }
     }
   }
+  if (const char* dd = std::getenv("NXGL_DUMP_DIR")) {  // fontes convertidas, por programa (diagnóstico)
+    char n[96];
+    std::snprintf(n, sizeof n, "%s/p%u.vert", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
+    std::snprintf(n, sizeof n, "%s/p%u.frag", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
+  }
   std::vector<uint32_t> sv, sf; std::string log;
   if (!CompileSpirv(cv.source, false, sv, log)) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
   if (!CompileSpirv(cf.source, true, sf, log)) { p.log = "PS: " + log; std::fprintf(stderr, "[nxgl] PS não compilou: %s\n%s\n", log.c_str(), cf.source.c_str()); return; }
@@ -1652,7 +1763,9 @@ EGLBoolean nxeglInitialize(EGLDisplay, EGLint* major, EGLint* minor) { InitDevic
 EGLBoolean nxeglBindAPI(EGLenum) { return EGL_TRUE; }
 EGLBoolean nxeglChooseConfig(EGLDisplay, const EGLint*, EGLConfig* configs, EGLint, EGLint* num) { if (configs) *configs = reinterpret_cast<EGLConfig>(1); if (num) *num = 1; return EGL_TRUE; }
 EGLSurface nxeglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint* attrs) {
-  for (const EGLint* a = attrs; a && *a != EGL_NONE; a += 2) { if (a[0] == EGL_WIDTH) g_pbW = uint32_t(a[1]); if (a[0] == EGL_HEIGHT) g_pbH = uint32_t(a[1]); }
+  (void)attrs;  // o tamanho é o do quadro apresentado (nxgl::PresentSize), não o pedido pelo renderer
+  InitDevice();
+  g_pbW = g_presentW; g_pbH = g_presentH;
   GTex& bb = g_texs[kBackbuffer];
   bb.w = g_pbW; bb.h = g_pbH; bb.fmt = VK_FORMAT_R8G8B8A8_UNORM;
   bb.needTransfer = true;  // sempre copiado (tela/captura)

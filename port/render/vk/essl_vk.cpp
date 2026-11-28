@@ -204,6 +204,9 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   ReplaceAll(src, "texture2DProj(", "textureProj(");
   ReplaceAll(src, "texture2D(", "texture(");
   ReplaceAll(src, "textureCube(", "texture(");
+  if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor
+    ReplaceAll(src, "precision mediump float;", std::string("precision ") + fp + " float;");
+  }
   out.source = std::move(src);
   out.ok = true;
   return out;

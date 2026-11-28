@@ -11,7 +11,7 @@ namespace nxgl::display {
 bool Wanted();                                   // /dev/dri/card0 e dma-heap presentes (NXGL_DISPLAY=0 desliga)
 void Acquire();                                  // DRM master ANTES de criar a instância Vulkan
 const char* const* DeviceExtensions(uint32_t& n);
-bool Create(VkPhysicalDevice phys, VkDevice dev, VkQueue queue);
+bool Create(VkPhysicalDevice phys, VkDevice dev, VkQueue queue, uint32_t w, uint32_t h);
 bool Active();
 uint32_t Width();
 uint32_t Height();
@@ -22,7 +22,7 @@ void Restore();                                  // devolve a tela do menu
 inline bool Wanted() { return false; }
 inline void Acquire() {}
 inline const char* const* DeviceExtensions(uint32_t& n) { n = 0; return nullptr; }
-inline bool Create(VkPhysicalDevice, VkDevice, VkQueue) { return false; }
+inline bool Create(VkPhysicalDevice, VkDevice, VkQueue, uint32_t, uint32_t) { return false; }
 inline bool Active() { return false; }
 inline uint32_t Width() { return 0; }
 inline uint32_t Height() { return 0; }
