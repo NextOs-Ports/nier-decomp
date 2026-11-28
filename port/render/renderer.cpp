@@ -740,7 +740,13 @@ struct Program {
 // Skinning na CPU (C1-G6, padrão): a paleta vista pelo VS é a identidade (linha r = e_r), o índice é só a linha
 // (mod 4) e a CPU entrega posição/direções já transformadas pela matriz misturada dos ossos. NIER_GPU_SKIN=1 volta
 // à janela de uniformes por malha (índice dinâmico, caro na Mali).
+#ifdef NIER_RENDER_VULKAN
+// Vulkan (Mali-G31 lê textura/índice dinâmico no VS): skinning na GPU por padrão. Na CPU a thread de render esperava o
+// trabalhador de skinning (Aquário .132: 37 -> 7,7 ms/quadro de replay; gameplay 24,5 -> 30 qps). NIER_CPU_SKIN=1 volta.
+bool CpuSkin() { static bool on = std::getenv("NIER_CPU_SKIN") != nullptr; return on; }
+#else
 bool CpuSkin() { static bool on = std::getenv("NIER_GPU_SKIN") == nullptr; return on; }
+#endif
 std::string EmulateVertexTextures(const std::string& src, const GuestShader* vs, std::vector<std::pair<int, int>>& slots) {
   std::string out = src;
   if (CpuSkin()) {
