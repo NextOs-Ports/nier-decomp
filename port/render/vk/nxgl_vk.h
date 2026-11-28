@@ -125,6 +125,10 @@ void PresentSize(int& w, int& h);
 // apresentação do renderer. Falso = sem tela (PC) ou NXGL_PRESENT_PASS=1: o renderer apresenta como no GLES.
 bool PresentDirect(GLuint texture);
 void SetSwapInterval(int vblanks);  // intervalo de apresentação do jogo (1 = 60 qps, 2 = 30 qps): ritmo da troca de tela
+// Cobertura (consulta de oclusão): desenhos gravados com etiqueta 0..15 somam as amostras que passaram; o valor
+// chega alguns quadros depois (-1 = ainda nenhum). Usado para decidir partículas em meia resolução.
+void SetCoverageTag(int tag);
+int64_t Coverage(int tag);
 // Cópia da textura com a gama do Xenos já decodificada nos canais de `mask` (bit 0 = R ... 3 = A), feita na GPU e
 // guardada até a origem mudar. 0 = não disponível (o renderer mantém a gama no shader).
 GLuint GammaTexture(GLuint texture, uint32_t mask);  // quadro padrão (o renderer apresenta nele): 640x360 na Mali, 1280x720 no PC

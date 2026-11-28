@@ -1039,11 +1039,12 @@ GLenum BlendOp(uint32_t v) {
   static const GLenum m[] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_ADD, GL_FUNC_ADD, GL_FUNC_REVERSE_SUBTRACT};
   return v < 5 ? m[v] : GL_FUNC_ADD;
 }
+float g_vpScale = 1.0f;  // partículas em meia resolução: o viewport do jogo vai para o alvo de 1/2
 void ApplyFixedState(const uint8_t* state) {
   float xs = std::fabs(BEF(Field(state, kViewport))), xo = BEF(Field(state, kViewport + 4));
   float ys = std::fabs(BEF(Field(state, kViewport + 8))), yo = BEF(Field(state, kViewport + 12));
   float zs = BEF(Field(state, kViewport + 16)), zo = BEF(Field(state, kViewport + 20));
-  float s = Scale();
+  float s = Scale() * g_vpScale;
   GLint vp[4] = {GLint(std::lround((xo - xs) * s)), GLint(std::lround((yo - ys) * s)), GLint(std::lround(2 * xs * s)), GLint(std::lround(2 * ys * s))};
   float n = zo, f = zo + zs;
   if (zs == 0 && zo == 0) { n = 0; f = 1; }
@@ -1623,6 +1624,7 @@ bool CullDraw(const Frame& f, const Cmd& c) {
   return false;
 }
 struct Redirect { uint64_t key = 0; int w = 0, h = 0; bool passStart = false; bool skip = false; };
+std::vector<Redirect> g_redirects;
 uint32_t g_bloomSkips = 0;
 // C1-J1 agrupamentos por malha estática (GP da Utgard sombreia a FAIXA de vértices de cada chamada): a malha do
 // cenário vira grupos de até kClusterVerts vértices contíguos num VBO reordenado (duplicatas na borda), cada um com
@@ -1791,6 +1793,180 @@ bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
   flush();
   return true;
 }
+// ---- Partículas suaves em meia resolução (C-meia, padrão no Vulkan; NIER_HALF_PARTICLES=0 desliga, =1 liga no GL)
+// A névoa/fumaça da abertura cobre a tela até 23 vezes por quadro (5,4 Mpx a 640x360): na Mali-G31 MP1 só o
+// preenchimento passa de 13 ms. Desenhos seguidos com mistura "over", sem gravar profundidade e que leem a
+// profundidade da cena (textura de formato 22 = partícula suave: o próprio PS apaga a névoa atrás da geometria)
+// vão para um alvo de 1/2 x 1/2 limpo em (0,0,0,1): cor pré-multiplicada e transmitância no alfa. A composição
+// é um desenho só: cena*alfa + cor. Desenhos "over" sem profundidade gravada no meio do lote (faíscas, sem leitura
+// de profundidade) são adiados para depois da composição; qualquer outro comando fecha o lote.
+bool g_halfRoute = false;
+struct HalfState { Target t; bool active = false; uint64_t key = 0; GLuint mainFbo = 0, mainDepth = 0; int mw = 0, mh = 0; uint32_t batches = 0, draws = 0, deferred = 0; } g_half;
+// Composição com aumento guiado pela profundidade: onde as 4 amostras de 1/2 vizinhas têm a profundidade da cena
+// parecida com a do pixel, bilinear; na borda (cano/fio fino na frente da névoa) fica a amostra de profundidade
+// mais próxima — sem isso a névoa vaza por cima de objetos de 1-2 px.
+GLuint g_halfProg = 0; GLint g_halfSize = -1, g_halfT = -1, g_halfZ = -1;
+GLuint CompileShader(GLenum type, const char* src, const char* label);
+void CreateHalfComposite() {
+  const char* vs = "attribute vec2 p;\nvarying vec2 uv;\nvoid main(){ uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+  const char* fs =
+      "precision highp float;\n"
+      "varying vec2 uv;\n"
+      "uniform sampler2D T0;\n"
+      "uniform sampler2D T1;\n"
+      "uniform vec4 hs;\n"
+      "void main(){\n"
+      "  float dc = texture2D(T1, uv).r;\n"
+      "  vec2 hp = uv * hs.zw - 0.5;\n"
+      "  vec2 b = floor(hp);\n"
+      "  vec2 u0 = (b + 0.5) * hs.xy;\n"
+      "  vec2 u1 = u0 + hs.xy;\n"
+      "  float d00 = texture2D(T1, u0).r;\n"
+      "  float d10 = texture2D(T1, vec2(u1.x, u0.y)).r;\n"
+      "  float d01 = texture2D(T1, vec2(u0.x, u1.y)).r;\n"
+      "  float d11 = texture2D(T1, u1).r;\n"
+      "  float e00 = abs(d00 - dc);\n"
+      "  float e10 = abs(d10 - dc);\n"
+      "  float e01 = abs(d01 - dc);\n"
+      "  float e11 = abs(d11 - dc);\n"
+      "  float mx = max(max(e00, e10), max(e01, e11));\n"
+      "  vec2 q = u0;\n"
+      "  float m = e00;\n"
+      "  if (e10 < m) { m = e10; q = vec2(u1.x, u0.y); }\n"
+      "  if (e01 < m) { m = e01; q = vec2(u0.x, u1.y); }\n"
+      "  if (e11 < m) { m = e11; q = u1; }\n"
+      "  vec2 su = mx < 0.0015 ? uv : q;\n"
+      "  gl_FragColor = texture2D(T0, su);\n"
+      "}\n";
+  GLuint v = CompileShader(GL_VERTEX_SHADER, vs, "meia-v"), f = CompileShader(GL_FRAGMENT_SHADER, fs, "meia-f");
+  g_halfProg = glCreateProgram();
+  glAttachShader(g_halfProg, v); glAttachShader(g_halfProg, f);
+  glBindAttribLocation(g_halfProg, 0, "p");
+  glLinkProgram(g_halfProg);  // LEVE_OK: uma vez
+  glDeleteShader(v); glDeleteShader(f);
+  g_halfSize = glGetUniformLocation(g_halfProg, "hs");
+  g_halfT = glGetUniformLocation(g_halfProg, "T0");
+  g_halfZ = glGetUniformLocation(g_halfProg, "T1");
+  glUseProgram(g_halfProg);
+  glUniform1i(g_halfT, 0);
+  glUniform1i(g_halfZ, 1);
+  InvalidateGl();
+}
+std::vector<size_t> g_halfDeferred;
+// Lote = desenhos suaves seguidos (com os "over" sem profundidade no meio). Cada lote do quadro tem uma etiqueta de
+// cobertura (consulta de oclusão no nxgl); a meia resolução só compensa com muita área (composição + recarga do
+// alvo ~1,4 ms na Mali-G31): liga com mais de 5 telas de pixels, desliga abaixo de 3,5 (histerese).
+struct HalfRun { bool half = false; };
+HalfRun g_halfRuns[16];
+bool g_runOpen = false, g_runHalf = false; int g_runIdx = 0; uint64_t g_runKey = 0;
+bool g_covFrame = false;  // a cobertura é medida 1 quadro em 8 (consulta de oclusão por desenho custa ~1 ms na Mali)
+bool HalfParticlesOn() {
+  static const bool on = [] {
+    const char* e = std::getenv("NIER_HALF_PARTICLES");
+#ifdef NIER_RENDER_VULKAN
+    return !e || *e != '0';
+#else
+    return e && *e == '1';
+#endif
+  }();
+  return on;
+}
+bool HalfOverNoZ(const Frame& f, const Cmd& c) {
+  if (c.kind != Kind::Draw || c.up || !c.ps) return false;
+  const uint8_t* st = f.blob.data() + c.state;
+  static const bool dbg = std::getenv("NIER_HALF_DEBUG") != nullptr;
+  return BE32(Field(st, kBlendControl)) == 0x00010706 && !(BE32(Field(st, kDepthControl)) & 4) && (BE32(Field(st, 0x28DC)) & 15) == 7;  // RGB: o alfa da cena não muda (a composição o preserva)
+}
+bool HalfSoft(const Frame& f, const Cmd& c) {
+  if (!HalfOverNoZ(f, c)) return false;
+  const uint8_t* st = f.blob.data() + c.state;
+  for (int t = 0; t < 32; ++t)
+    if (c.ps->textureMask & (1u << t)) {
+      auto tf = xenos::DecodeFetch(Field(st, kFetchConstants + 24 * t));
+      if (tf.format == 22 && g_depthAlias.count(TexKey(tf))) return true;
+    }
+  return false;
+}
+void HalfBegin(Target& main) {
+  const int w = std::max(1, main.w / 2), h = std::max(1, main.h / 2);
+  if (!g_half.active) {
+    if (g_half.t.w != w || g_half.t.h != h || !g_half.t.fbo) CreateTarget(g_half.t, w, h, false);
+    g_half.mainFbo = main.fbo; g_half.mainDepth = main.depth; g_half.mw = main.w; g_half.mh = main.h;
+    BindFbo(g_half.t.fbo);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(1, 1, 1, 1); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    g_gl.fixedValid = false;
+    g_half.active = true; ++g_half.batches;
+  }
+  BindFbo(g_half.t.fbo);
+  g_vpScale = float(g_half.t.w) / float(main.w);
+  ++g_half.draws;
+}
+void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd);
+void HalfFlush(const Frame& f) {
+  if (!g_half.active) return;
+  g_half.active = false; g_vpScale = 1.0f;
+  BindFbo(g_half.mainFbo);
+  glViewport(0, 0, g_half.mw, g_half.mh);
+  glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+  glDepthMask(GL_FALSE);
+  glColorMask(1, 1, 1, 0);  // o alfa da cena (metadados de HDR) fica
+  glEnable(GL_BLEND);
+  glBlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_ONE);
+  glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+  g_gl.fixedValid = false;
+  static const bool bilinear = std::getenv("NIER_HALF_BILINEAR") != nullptr;
+  if (!bilinear && g_half.mainDepth && g_depthTexture) {
+    if (!g_halfProg) CreateHalfComposite();
+    UseProgram(g_halfProg);
+    BindTexture(0, g_half.t.texture);
+    BindTexture(1, g_half.mainDepth);
+    glUniform4f(g_halfSize, 1.0f / float(g_half.t.w), 1.0f / float(g_half.t.h), float(g_half.t.w), float(g_half.t.h));
+  } else {
+    UseProgram(g_blitProgram);
+    BindTexture(0, g_half.t.texture);
+    glUniform4f(g_blitRect, 1.0f, 1.0f, 0.0f, 0.0f);
+    glUniform1f(g_blitFlip, 0.0f);
+  }
+  glBindBuffer(GL_ARRAY_BUFFER, g_blitBuffer);
+  SetAttribs(1);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  static const bool dbg = std::getenv("NIER_HALF_DEBUG") != nullptr;
+  if (dbg) std::fprintf(stderr, "[nier-meia] lote: %u desenhos, %zu adiados\n", g_half.draws, g_halfDeferred.size());
+  g_half.draws = 0;
+  std::vector<size_t> later; later.swap(g_halfDeferred);
+  for (size_t i : later) ReplayDraw(f, f.cmds[i], i < g_redirects.size() ? g_redirects[i] : Redirect{});
+}
+void RunOpen(uint64_t key) {
+  g_runOpen = true; g_runKey = key;
+  const int k = std::min(g_runIdx, 15);
+  HalfRun& r = g_halfRuns[k];
+#ifdef NIER_RENDER_VULKAN
+  const int64_t cov = nxgl::Coverage(k);
+  if (cov >= 0) {
+    const double area = double(Scale() * 1280.0f) * double(Scale() * 720.0f);
+    const double full = r.half ? double(cov) * 4.0 : double(cov);  // medida no alvo de 1/2 x 1/2
+    static const double on = std::getenv("NIER_HALF_ON") ? std::atof(std::getenv("NIER_HALF_ON")) : 5.0;
+    static const double off = std::getenv("NIER_HALF_OFF") ? std::atof(std::getenv("NIER_HALF_OFF")) : 3.5;
+    r.half = r.half ? full > off * area : full > on * area;
+    static const bool dbg = std::getenv("NIER_HALF_DEBUG") != nullptr;
+    if (dbg) { static int n = 0; if (n++ % 30 == 0) std::fprintf(stderr, "[nier-meia] lote %d: cobertura %.0f px (%.2f telas) -> %s\n", k, full, full / area, r.half ? "meia" : "cheia"); }
+  }
+  static const bool always = std::getenv("NIER_HALF_SEMPRE") != nullptr;
+  if (always) r.half = true;
+  nxgl::SetCoverageTag(g_covFrame ? k : -1);
+#endif
+  g_runHalf = r.half;
+}
+void RunClose(const Frame& f) {
+  if (!g_runOpen) return;
+#ifdef NIER_RENDER_VULKAN
+  nxgl::SetCoverageTag(-1);
+#endif
+  if (g_runHalf) HalfFlush(f);
+  g_runOpen = false; g_runHalf = false; ++g_runIdx;
+}
 void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   const uint8_t* state = f.blob.data() + c.state;
   auto t0 = Clock::now();
@@ -1799,11 +1975,18 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não pode crescer a memória sem fim
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
   Target& drawTarget = rd.key ? DirectTarget(rd.key, rd.w, rd.h) : CurrentTarget(state);
+  if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
   auto t1 = Clock::now();
   g_pTarget += Ms(t0, t1);
   ApplyFixedState(state);
+  if (g_halfRoute) {  // over -> cor pré-multiplicada + transmitância no alfa (composição: dst*a + cor)
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    g_gl.blend = 0xFFFFFFFFu;  // o próximo desenho normal reaplica a mistura
+  }
   static bool flat3d = std::getenv("NIER_FLAT_3D") != nullptr;  // diagnóstico: 3D em vermelho sólido
   static bool keepAlphaTest = std::getenv("NIER_ALPHA_TEST_SEMPRE") != nullptr;  // diagnóstico: variante única
   uint32_t colorControl = BE32(Field(state, kColorControl));
@@ -2008,7 +2191,6 @@ void ResolveRect(const Cmd& c, const xenos::TextureFetch& t, int& x0, int& y0, i
 // a partir de (0,0), com todos os desenhos do passe dentro desse retângulo; esses desenhos vão direto ao FBO
 // do destino e o Resolve vira apenas marcação. Dois Resolve seguidos do mesmo alvo sem desenho entre eles
 // cancelam o redirecionamento (o segundo precisaria do conteúdo no alvo).
-std::vector<Redirect> g_redirects;
 std::vector<uint8_t> g_resolveDirect;
 // Resolve de tela cheia seguido de mais desenho no MESMO alvo (nuvens/partículas sobre a cena resolvida): o alvo
 // precisa manter o conteúdo, então esse Resolve copia por blit (1 passe) em vez de trocar o FBO e limpar.
@@ -2598,6 +2780,8 @@ bool LoadFrameDump(const char* path, Frame& frame) {
 }
 uint32_t ReplayFrameCore(Frame& work) {
   g_mainTarget = 0;
+  g_runIdx = 0;
+  { static uint32_t n = 0; g_covFrame = (n++ & 7) == 0; }
   uint32_t frameDraws = 0;
   g_frameSampled.clear();
   for (const Cmd& c : work.cmds) {
@@ -2615,6 +2799,7 @@ uint32_t ReplayFrameCore(Frame& work) {
     size_t i = g_order[oi];
     const Cmd& c = work.cmds[i];
     if (c.kind == Kind::Resolve && g_abMode == 3) continue;
+    if (g_runOpen && c.kind != Kind::Draw) RunClose(work);
     if (c.kind == Kind::Resolve) { auto tr0 = Clock::now(); ReplayResolve(work, c, g_resolveDirect[i] != 0, g_resolveKeep[i] != 0); ++g_resolves; g_pResolve += Ms(tr0, Clock::now()); }
     else if (c.kind == Kind::Skip) Skip(c.skipReason);
     else {
@@ -2637,6 +2822,12 @@ uint32_t ReplayFrameCore(Frame& work) {
       static const int maxDraws = std::getenv("NIER_REPLAY_MAX_DRAWS") ? std::atoi(std::getenv("NIER_REPLAY_MAX_DRAWS")) : 0;  // banco: corta o quadro (bisseção GL x Vulkan)
       if (maxDraws && int(frameDraws) >= maxDraws) break;
       static const int traceDraw = std::getenv("NIER_REPLAY_TRACE_DRAW") ? std::atoi(std::getenv("NIER_REPLAY_TRACE_DRAW")) : 0;
+      static const uint64_t tracePs = std::getenv("NIER_TRACE_PS") ? std::strtoull(std::getenv("NIER_TRACE_PS"), nullptr, 16) : 0;
+      if (tracePs && (c.ps->key == tracePs || tracePs == 1)) {
+        const uint8_t* stt = work.blob.data() + c.state;
+        std::fprintf(stderr, "[nier-trace-ps] ps %016llX desenho %u classe %u up %d idx %u colorControl %08X blend %08X depth %08X redirect %016llX\n", (unsigned long long)c.ps->key, frameDraws + 1, cls, int(c.up), c.indexCount,
+                     BE32(Field(stt, kColorControl)), BE32(Field(stt, kBlendControl)), BE32(Field(stt, kDepthControl)), (unsigned long long)g_redirects[i].key);
+      }
       if (traceDraw && int(frameDraws) + 1 == traceDraw) {
         const uint8_t* stt = work.blob.data() + c.state;
         std::fprintf(stderr, "[nier-trace] desenho %d: vs %016llX ps %016llX classe %u up %d idx %u vtx %u colorControl %08X blend %08X depth %08X redirect %016llX\n", traceDraw,
@@ -2646,9 +2837,34 @@ uint32_t ReplayFrameCore(Frame& work) {
           std::fprintf(stderr, "[nier-trace]   T%d base %08X %ux%u fmt %u resolvida %d\n", t, tf.base, tf.width, tf.height, unsigned(tf.format), int(g_resolved.count(TexKey(tf)) != 0));
         }
       }
+      if (HalfParticlesOn()) {
+        const bool mainTarget = !g_redirects[i].key;
+        if (mainTarget && HalfSoft(work, c)) {
+          const uint64_t key = TargetKeyOf(work.blob.data() + c.state);
+          if (g_runOpen && g_runKey != key) RunClose(work);
+          if (!g_runOpen) RunOpen(key);
+#ifdef NIER_RENDER_VULKAN
+          nxgl::SetCoverageTag(g_covFrame ? std::min(g_runIdx, 15) : -1);
+#endif
+          g_halfRoute = g_runHalf; ++g_draws; ++frameDraws; ReplayDraw(work, c, g_redirects[i]); g_halfRoute = false;
+#ifdef NIER_RENDER_VULKAN
+          nxgl::SetCoverageTag(-1);
+#endif
+          continue;
+        }
+        if (g_runOpen && mainTarget && HalfOverNoZ(work, c) && TargetKeyOf(work.blob.data() + c.state) == g_runKey) {
+          ++g_draws; ++frameDraws;
+          if (g_runHalf) { g_halfDeferred.push_back(i); ++g_half.deferred; }
+          else ReplayDraw(work, c, g_redirects[i]);
+          continue;
+        }
+        if (g_runOpen) RunClose(work);
+      }
       ++g_draws; ++frameDraws; ReplayDraw(work, c, g_redirects[i]);
     }
   }
+  RunClose(work);
+  g_runIdx = 0;
   g_copiesSkipped += uint32_t(g_pendingCopies.size());
   g_pendingCopies.clear();
   return frameDraws;

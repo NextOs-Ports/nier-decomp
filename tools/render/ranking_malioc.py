@@ -21,7 +21,10 @@ for pid, px, dr in re.findall(r'p(\d+)=(\d+)/([\d.]+)d', line):
     if not fr:
         continue
     spv = os.path.join(out, 't.spv')
-    subprocess.run(['glslangValidator', '-V', '-S', 'frag', fr[0], '-o', spv], capture_output=True)
+    # teste de alfa: no jogo o modo vem por constante de especialização; aqui aproxima com 'maior que' (4)
+    src = open(fr[0]).read().replace('layout(constant_id = 0) const int nx_af = 8;', 'const int nx_af = 4;')
+    tmp = os.path.join(out, 't.frag'); open(tmp, 'w').write(src)
+    subprocess.run(['glslangValidator', '-V', '-S', 'frag', tmp, '-o', spv], capture_output=True)
     o = subprocess.run([malioc, '-c', 'Mali-G31', '--vulkan', '--fragment', spv], capture_output=True, text=True).stdout
     t = re.search(r'Total instruction cycles:\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)', o)
     a, tx = (float(t.group(1)), float(t.group(4))) if t else (0.0, 0.0)

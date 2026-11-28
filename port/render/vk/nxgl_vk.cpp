@@ -88,6 +88,7 @@ struct Slot {
   std::unordered_map<uint64_t, VkDescriptorSet> setCache;
   VkQueryPool stats = VK_NULL_HANDLE; uint32_t statCount = 0; std::vector<uint32_t> statProg;  // NXGL_PIPESTATS
   VkQueryPool queries = VK_NULL_HANDLE;   // NXGL_GPU_PROFILE: carimbo de tempo no fim de cada passe
+  VkQueryPool occ = VK_NULL_HANDLE; uint32_t occCount = 0; std::vector<int16_t> occTag;  // cobertura por etiqueta (SetCoverageTag)
   struct PassInfo { uint32_t w, h, draws; bool clearColor, clearDepth, depth; uint32_t query; uint32_t prog; };
   std::vector<PassInfo> passInfo;
   uint32_t queryCount = 0;
@@ -98,6 +99,10 @@ Slot g_slots[kSlots];
 int g_cur = 0;
 uint64_t g_batch = 1;        // sobe a cada submissão (inclusive as do meio do quadro: readback/finish)
 bool g_recording = false;
+int16_t g_covTag = -1;                 // etiqueta de cobertura dos desenhos gravados agora (-1 = sem consulta)
+bool g_occPrecise = false;
+constexpr uint32_t kMaxOcc = 512;
+int64_t g_coverage[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 bool g_preUsed = false;
 
 Slot& Cur() { return g_slots[g_cur]; }
@@ -241,6 +246,7 @@ struct DrawOp {
   uint32_t nvb; VkBuffer vb[16]; VkDeviceSize vbo[16];
   VkBuffer ib; VkDeviceSize ibo; VkIndexType itype;
   uint32_t count, first; bool indexed;
+  int16_t covTag;
   VkViewport vp; VkRect2D sc;
 };
 struct ClearOp { VkClearAttachment att[2]; uint32_t n; VkClearRect rect; };
@@ -276,6 +282,7 @@ void BeginRecording() {
   VKCHECK(vkBeginCommandBuffer(s.pre, &bi));
   VKCHECK(vkBeginCommandBuffer(s.main, &bi));
   if (s.stats && s.statCount == 0) vkCmdResetQueryPool(s.main, s.stats, 0, 4096);
+  if (s.occ && s.occCount == 0) vkCmdResetQueryPool(s.main, s.occ, 0, kMaxOcc);
   if (GpuProfile() && s.queries && s.queryCount == 0) {
     vkCmdResetQueryPool(s.main, s.queries, 0, kMaxQueries);
     vkCmdWriteTimestamp(s.main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.queries, 0);
@@ -848,9 +855,22 @@ void ReadPipeStats(Slot& s) {
   s.statCount = 0; s.statProg.clear();
 }
 
+void ReadCoverage(Slot& s) {
+  if (!s.occ || !s.occCount) { s.occCount = 0; s.occTag.clear(); return; }
+  std::vector<uint64_t> r(s.occCount);
+  if (vkGetQueryPoolResults(V.dev, s.occ, 0, s.occCount, r.size() * 8, r.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    int64_t sum[16]; bool seen[16] = {};
+    for (auto& v : sum) v = 0;
+    for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i]; if (t >= 0 && t < 16) { sum[t] += int64_t(r[i]); seen[t] = true; } }
+    for (int t = 0; t < 16; ++t) if (seen[t]) g_coverage[t] = sum[t];
+  }
+  s.occCount = 0; s.occTag.clear();
+}
+
 void ResetSlot(Slot& s) {
   WaitSlot(s);
   ReadPipeStats(s);
+  ReadCoverage(s);
   if (GpuProfile()) ReadProfile(s);
   if (!s.readbacks.empty()) {
     vmaInvalidateAllocation(V.vma, s.stream.alloc, 0, VK_WHOLE_SIZE);
@@ -1099,9 +1119,12 @@ void FlushPass() {
     Slot& sq = Cur();
     const bool stat = sq.stats && sq.statCount < 4096;
     if (stat) vkCmdBeginQuery(cb, sq.stats, sq.statCount, 0);
+    const bool occ = d.covTag >= 0 && sq.occ && sq.occCount < kMaxOcc;
+    if (occ) vkCmdBeginQuery(cb, sq.occ, sq.occCount, g_occPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     if (d.indexed) { vkCmdBindIndexBuffer(cb, d.ib, d.ibo, d.itype); vkCmdDrawIndexed(cb, d.count, 1, 0, 0, 0); }
     else vkCmdDraw(cb, d.count, 1, d.first, 0);
     if (stat) { vkCmdEndQuery(cb, sq.stats, sq.statCount); sq.statProg.push_back(d.key.prog); ++sq.statCount; }
+    if (occ) { vkCmdEndQuery(cb, sq.occ, sq.occCount); sq.occTag.push_back(d.covTag); ++sq.occCount; }
     ++g_stats.draws;
   }
   vkCmdEndRenderPass(cb);
@@ -1176,6 +1199,7 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
   key.color = color ? color->fmt : VK_FORMAT_UNDEFINED;
   key.depth = depth ? depth->fmt : VK_FORMAT_UNDEFINED;
   DrawOp d{};
+  d.covTag = g_covTag;
   for (uint32_t loc = 0; loc < 16; ++loc) {
     if (!(p.inputMask & (1u << loc))) continue;
     const Attrib& a = S.attribs[loc];
@@ -1340,6 +1364,7 @@ void InitDevice() {
   VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
   qi.queueFamilyIndex = V.qfam; qi.queueCount = 1; qi.pQueuePriorities = &prio;
   VkPhysicalDeviceFeatures feat{};
+  { VkPhysicalDeviceFeatures have{}; vkGetPhysicalDeviceFeatures(V.phys, &have); feat.occlusionQueryPrecise = have.occlusionQueryPrecise; g_occPrecise = have.occlusionQueryPrecise; }
   if (Env("NXGL_PIPESTATS")) { VkPhysicalDeviceFeatures have{}; vkGetPhysicalDeviceFeatures(V.phys, &have); feat.pipelineStatisticsQuery = have.pipelineStatisticsQuery; g_pipeStatsOn = have.pipelineStatisticsQuery; }
   VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.pEnabledFeatures = &feat;
@@ -1391,6 +1416,10 @@ void InitDevice() {
       VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS; qi.queryCount = 4096;
       qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
       VKCHECK(vkCreateQueryPool(V.dev, &qi, nullptr, &s.stats));
+    }
+    {
+      VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_OCCLUSION; qi.queryCount = kMaxOcc;
+      if (vkCreateQueryPool(V.dev, &qi, nullptr, &s.occ) != VK_SUCCESS) s.occ = VK_NULL_HANDLE;
     }
     if (GpuProfile()) {
       VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = kMaxQueries;
@@ -1560,6 +1589,8 @@ bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
 }  // namespace gamma
 
 namespace nxgl {
+void SetCoverageTag(int tag) { g_covTag = int16_t(tag >= 0 && tag < 16 ? tag : -1); }
+int64_t Coverage(int tag) { return tag >= 0 && tag < 16 ? g_coverage[tag] : -1; }
 void SetSwapInterval(int vblanks) { nxgl::display::SetInterval(vblanks); }
 GLuint GammaTexture(GLuint src, uint32_t mask) {
   static const bool off = Env("NXGL_GAMMA_SHADER");  // A/B: gama no shader, como no GLES2
