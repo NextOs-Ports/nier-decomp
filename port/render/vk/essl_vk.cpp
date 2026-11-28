@@ -378,6 +378,7 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   ReplaceAll(src, "texture2D(", "texture(");
   ReplaceAll(src, "textureCube(", "texture(");
   if (!vs && !std::getenv("NXGL_NO_EARLY_KILL")) EarlyKill(src);
+  if (!vs && std::getenv("NXGL_AB_NOGAMMA")) ReplaceAll(src, "vec4 linear=nx_pwl_gamma(v);v.rgb=linear.rgb;", "");  // A/B: teto do custo da gama
   if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor
     ReplaceAll(src, "precision mediump float;", std::string("precision ") + fp + " float;");
   }

@@ -998,6 +998,10 @@ void FlushPass() {
   // NXGL_SKIP_PASS=i,j,...: desenhos dos passes i, j (índice no quadro) não são enviados (medida por subtração)
   static std::vector<int> skipPasses = [] { std::vector<int> v; if (const char* e = std::getenv("NXGL_SKIP_PASS")) for (const char* p = e; *p;) { v.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; } return v; }();
   const bool skipThis = !skipPasses.empty() && std::find(skipPasses.begin(), skipPasses.end(), int(g_passInFrame)) != skipPasses.end();
+  if (const char* pd = std::getenv("NXGL_PASS_DUMP")) if (std::atoi(pd) == int(g_passInFrame)) {  // diagnóstico: desenhos do passe
+    static int n = 0;
+    if (n++ == 10) for (const Op& o : P.ops) if (o.draw) std::fprintf(stderr, "[nxgl-passe %u] prog %u %s %u vtx/idx, vp %.0fx%.0f, mistura %d\n", g_passInFrame, o.d.key.prog, o.d.indexed ? "idx" : "vtx", o.d.count, o.d.vp.width, o.d.vp.height, int(o.d.key.blend));
+  }
   ++g_passInFrame;
   for (const Op& op : P.ops) {
     if (skipThis) break;
@@ -1066,6 +1070,9 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
   auto pit = g_progs.find(S.program);
   if (pit == g_progs.end() || !pit->second.linked) return;
   GProg& p = pit->second;
+  // NXGL_SKIP_PROG=a,b,...: desenhos desses programas não são enviados (medida por subtração, por programa)
+  static std::vector<uint32_t> skipProg = [] { std::vector<uint32_t> v; if (const char* e = std::getenv("NXGL_SKIP_PROG")) for (const char* q = e; *q;) { v.push_back(uint32_t(std::atoi(q))); while (*q && *q != ',') ++q; if (*q) ++q; } return v; }();
+  if (!skipProg.empty() && std::find(skipProg.begin(), skipProg.end(), p.id) != skipProg.end()) return;
   EnsurePass();
   BeginRecording();
   GTex* color = P.colorTex ? &g_texs[P.colorTex] : nullptr;
