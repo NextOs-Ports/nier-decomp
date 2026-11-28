@@ -1318,9 +1318,9 @@ bool FirstVertex(const buffers::Ref& data, float out[4]) {
   if (!data) return false;
   return ConvertInput(data->input, data->raw.data(), data->endian, 0, 1, out);
 }
-int SkinInputs(const Cmd& c, int& idxIn, int& wIn, std::vector<int>* posIn, std::vector<int>* dirIn) {
+int SkinInputs(const Cmd& c, int& idxIn, int& wIn, std::vector<int>* posIn, std::vector<int>* dirIn, bool anyPath = false) {
   idxIn = -1; wIn = -1;
-  if (!c.vs || !c.vs->textureMask || !CpuSkin()) return 0;
+  if (!c.vs || !c.vs->textureMask || (!CpuSkin() && !anyPath)) return 0;
   for (uint32_t i = 0; i < c.inputCount && i < c.vs->inputs.size(); ++i) {
     const auto& in = c.vs->inputs[i];
     if (in.format == 6 && in.isInteger) { if (idxIn < 0) idxIn = int(i); }
@@ -1682,6 +1682,131 @@ bool CullDraw(const Frame& f, const Cmd& c) {
     float dist = g_abMode == 8 ? (lodDist > 0 ? lodDist : 60.0f) : lodDist;
     if (dist > 0 && minW > dist) { g_lodCulledIdx += c.indexCount; return true; }
   }
+  return false;
+}
+// Descarte de desenho com osso (skinning na GPU) fora da tela. O vértice deformado é Σ w_b M_b p com Σ w_b = 1
+// e p na caixa da malha em repouso: fica no fecho das caixas M_b(caixa) dos ossos usados. Se os 8 cantos de todas essas
+// caixas, levados ao recorte pelas linhas do VS (opos = VC[k]·pos), ficam fora do mesmo plano (lados, perto), o
+// desenho não aparece. Linhas do recorte lidas do VS (pares de componentes do dot mantêm a ordem verdadeira do VC).
+struct SkinClip { bool ok = false; int row[4] = {-1, -1, -1, -1}; };
+SkinClip ParseSkinClip(const std::string& src) {
+  SkinClip sc;
+  static const std::regex re(R"(vec4 va = r\[\d+\]\.\w{4};\n\s*vec4 vb = VC\[(\d+)\]\.(\w{4});\n\s*vec4 vr = vec4\(dot\(va, vb\)\);\n\s*opos\.([xyzw]) = vr\.)");
+  int n = 0;
+  for (auto it = std::sregex_iterator(src.begin(), src.end(), re); it != std::sregex_iterator(); ++it) {
+    const std::string sw = (*it)[2].str();
+    if (sw.find('x') == std::string::npos || sw.find('y') == std::string::npos || sw.find('z') == std::string::npos || sw.find('w') == std::string::npos) return sc;
+    const int r = int(std::string("xyzw").find((*it)[3].str()[0]));
+    if (sc.row[r] >= 0) return sc;
+    sc.row[r] = std::stoi((*it)[1].str()); ++n;
+  }
+  sc.ok = n == 4;
+  return sc;
+}
+uint64_t g_skinCulled = 0, g_skinCullEval = 0;
+std::unordered_map<uint64_t, std::vector<uint16_t>> g_boneSet;  // serial dos índices -> ossos usados (com peso > 0)
+bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t* state) {
+  static const bool off = std::getenv("NIER_NO_SKIN_CULL") != nullptr;
+  static const bool dbg = std::getenv("NIER_SKIN_CULL_DEBUG") != nullptr;
+  static uint64_t why[6] = {}; static uint64_t calls = 0;
+  if (dbg && ++calls % 2000 == 0) std::fprintf(stderr, "[nier-osso-corte] recusas: vtf %llu padrão %llu entradas %llu ossos %llu caixa/paleta %llu\n", (unsigned long long)why[0], (unsigned long long)why[1], (unsigned long long)why[2], (unsigned long long)why[3], (unsigned long long)why[4]);
+  if (off || CpuSkin() || !c.vs) return false;
+  if (p.vtf.size() != 1) { ++why[0]; return false; }
+  static std::unordered_map<uint64_t, SkinClip> clips;
+  auto ci = clips.find(c.vs->key);
+  if (ci == clips.end()) ci = clips.emplace(c.vs->key, ParseSkinClip(c.vs->source)).first;
+  const SkinClip& sc = ci->second;
+  if (!sc.ok) { ++why[1]; return false; }
+  int idxIn = -1, wIn = -1; std::vector<int> posIn;
+  if (!SkinInputs(c, idxIn, wIn, &posIn, nullptr, true) || posIn.size() != 1 || !c.vertexData[idxIn] || !c.vertexData[posIn[0]]) { ++why[2]; return false; }
+  ++g_skinCullEval;
+  if (std::getenv("NIER_SKIN_CULL_DEBUG") && g_skinCullEval % 500 == 0) std::fprintf(stderr, "[nier-osso-corte] %llu avaliados, %llu fora da tela\n", (unsigned long long)g_skinCullEval, (unsigned long long)g_skinCulled);
+  // ossos usados (cache por serial do atributo de índices)
+  int lo = 1 << 30, hi = -1;
+  const auto& idata = c.vertexData[idxIn];
+  if (auto it = g_boneRange.find(idata->serial); it != g_boneRange.end()) { lo = it->second.first; hi = it->second.second; }
+  else {
+    static std::vector<float> tmp; tmp.resize(size_t(c.vertexCount) * 4);
+    if (!ConvertInput(idata->input, idata->raw.data(), idata->endian, 0, c.vertexCount, tmp.data())) return false;
+    for (float v : tmp) { int b = int(v); lo = std::min(lo, b); hi = std::max(hi, b); }
+    g_boneRange[idata->serial] = {lo, hi};
+  }
+  if (hi < 0 || lo < 0 || hi - lo > 255) { ++why[3]; return false; }
+  auto bs = g_boneSet.find(idata->serial);
+  if (bs == g_boneSet.end()) {
+    const auto& wdata = c.vertexData[wIn];
+    static std::vector<float> ti, tw; ti.resize(size_t(c.vertexCount) * 4); tw.resize(size_t(c.vertexCount) * 4);
+    std::vector<uint16_t> set;
+    if (wdata && ConvertInput(idata->input, idata->raw.data(), idata->endian, 0, c.vertexCount, ti.data()) && ConvertInput(wdata->input, wdata->raw.data(), wdata->endian, 0, c.vertexCount, tw.data())) {
+      std::vector<uint8_t> used(256, 0);
+      for (size_t k = 0; k < ti.size(); ++k) if (tw[k] > 0.0f) { int b = int(ti[k]); if (b >= 0 && b < 256) used[b] = 1; }
+      for (int b = 0; b < 256; ++b) if (used[b]) set.push_back(uint16_t(b));
+    }
+    bs = g_boneSet.emplace(idata->serial, std::move(set)).first;
+  }
+  if (bs->second.empty()) { ++why[3]; return false; }
+  // caixa da malha em repouso
+  const auto& pdata = c.vertexData[posIn[0]];
+  auto ai = g_aabb.find(pdata->serial);
+  if (ai == g_aabb.end()) {
+    Aabb a{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, false};
+    static std::vector<float> tmp; tmp.resize(size_t(c.vertexCount) * 4);
+    if (ConvertInput(pdata->input, pdata->raw.data(), pdata->endian, 0, c.vertexCount, tmp.data()) && c.vertexCount > 0) {
+      for (uint32_t v = 0; v < c.vertexCount; ++v) for (int k = 0; k < 3; ++k) { float x = tmp[v * 4 + k]; a.lo[k] = std::min(a.lo[k], x); a.hi[k] = std::max(a.hi[k], x); }
+      a.ok = std::isfinite(a.lo[0] + a.lo[1] + a.lo[2] + a.hi[0] + a.hi[1] + a.hi[2]);
+    }
+    ai = g_aabb.emplace(pdata->serial, a).first;
+  }
+  if (!ai->second.ok) return false;
+  const Aabb& a = ai->second;
+  // linhas do recorte
+  float m[4][4];
+  const size_t literals = c.vs->literals.size() / 4;
+  for (int r = 0; r < 4; ++r) {
+    const int k = sc.row[r];
+    if (k < 0 || size_t(k) >= c.vs->constMap.size()) return false;
+    const size_t reg = c.vs->constMap[k];
+    if (reg >= 256 - literals) return false;
+    for (int q = 0; q < 4; ++q) m[r][q] = BEF(Field(state, kVertexConstants + reg * 16 + 4 * q));
+  }
+  // paleta (float4 1D linear): linha c do osso b = texel 4b + c
+  auto t = xenos::DecodeFetch(Field(state, kFetchConstants + 24 * p.vtf[0].slot));
+  if (t.format != xenos::k32323232Float || t.height != 1 || t.tiled || uint32_t(4 * hi + 3) > t.width) { ++why[4]; return false; }
+  const uint8_t* src = Physical(t.base + uint32_t(4 * lo) * 16, uint32_t(4 * (hi - lo + 1)) * 16);
+  if (!src) { ++why[4]; return false; }
+  // margem de 2 % da caixa (pesos com soma ~1)
+  float ext[3], lo3[3], hi3[3];
+  for (int k = 0; k < 3; ++k) { ext[k] = (a.hi[k] - a.lo[k]) * 0.02f + 1e-3f; lo3[k] = a.lo[k] - ext[k]; hi3[k] = a.hi[k] + ext[k]; }
+  int outside[5] = {};  // -x +x -y +y perto
+  int total = 0;
+  float scaleMax = 0, scaleMin = 1e30f;
+  float sx0 = 1e30f, sx1 = -1e30f, sy0 = 1e30f, sy1 = -1e30f; bool allFront = true;
+  for (int b : bs->second) {
+    if (b < lo || b > hi) continue;
+    float bm[3][4];
+    for (int r = 0; r < 3; ++r) for (int q = 0; q < 4; ++q) { uint8_t e[4]; std::memcpy(e, src + (size_t(4 * (b - lo) + r) * 4 + q) * 4, 4); xenos::Swap(e, 4, t.endian); std::memcpy(&bm[r][q], e, 4); }
+    { float n = 0; for (int r = 0; r < 3; ++r) for (int q = 0; q < 3; ++q) n = std::max(n, std::fabs(bm[r][q])); scaleMax = std::max(scaleMax, n); scaleMin = std::min(scaleMin, n); }
+    for (int i = 0; i < 8; ++i) {
+      const float v[3] = {(i & 1) ? hi3[0] : lo3[0], (i & 2) ? hi3[1] : lo3[1], (i & 4) ? hi3[2] : lo3[2]};
+      float w4[4];
+      for (int r = 0; r < 3; ++r) w4[r] = bm[r][0] * v[0] + bm[r][1] * v[1] + bm[r][2] * v[2] + bm[r][3];
+      w4[3] = 1.0f;
+      float cl[4];
+      for (int r = 0; r < 4; ++r) cl[r] = m[r][0] * w4[0] + m[r][1] * w4[1] + m[r][2] * w4[2] + m[r][3] * w4[3];
+      if (!std::isfinite(cl[0] + cl[1] + cl[2] + cl[3])) return false;
+      const float w = cl[3];
+      if (w <= 1e-6f) allFront = false; else { sx0 = std::min(sx0, cl[0] / w); sx1 = std::max(sx1, cl[0] / w); sy0 = std::min(sy0, cl[1] / w); sy1 = std::max(sy1, cl[1] / w); }
+      outside[0] += cl[0] < -w; outside[1] += cl[0] > w; outside[2] += cl[1] < -w; outside[3] += cl[1] > w; outside[4] += cl[2] < 0;
+      ++total;
+    }
+  }
+  if (dbg && (calls % 997) == 0) std::fprintf(stderr, "[nier-osso-corte] escala %.3g..%.3g idx %u ossos %d-%d cantos %d fora %d %d %d %d %d | m0 %.3g %.3g %.3g %.3g | caixa %.3g..%.3g\n", scaleMin, scaleMax, c.indexCount, lo, hi, total, outside[0], outside[1], outside[2], outside[3], outside[4], m[0][0], m[0][1], m[0][2], m[0][3], a.lo[0], a.hi[0]);
+  static std::map<uint64_t, std::pair<uint64_t, uint64_t>> perPs;  // ps -> (avaliados, cortados)
+  auto& pp = perPs[c.ps ? c.ps->key : 0]; ++pp.first;
+  if (dbg && g_skinCullEval % 3000 == 0) { std::string t; char b[64]; for (auto& [k, v] : perPs) { std::snprintf(b, sizeof b, " %08llX:%llu/%llu", (unsigned long long)(k >> 32), (unsigned long long)v.second, (unsigned long long)v.first); t += b; } std::fprintf(stderr, "[nier-osso-corte] por PS cortados/avaliados:%s\n", t.c_str()); }
+  for (int k = 0; k < 5; ++k) if (outside[k] == total) { ++g_skinCulled; ++pp.second; return true; }
+  // ossos com escala zero (partes do modelo escondidas pelo jogo): tudo cai num ponto, nenhum pixel
+  if (allFront && total && (sx1 - sx0) * 0.5f * float(g_config.renderWidth) < 0.5f && (sy1 - sy0) * 0.5f * float(g_config.renderHeight) < 0.5f) { ++g_skinCulled; ++pp.second; return true; }
   return false;
 }
 struct Redirect { uint64_t key = 0; int w = 0, h = 0; bool passStart = false; bool skip = false; };
@@ -2090,6 +2215,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if (n < 6 && !c.ps->constMap.empty() && c.ps->constMap[0] == 0) { ++n; std::fprintf(stderr, "[nier-pc0] quadro %llu ps %016llX up %d PC0 %.4g %.4g %.4g %.4g\n", (unsigned long long)g_frames.load(), (unsigned long long)c.ps->key, int(c.up), BEF(pc), BEF(pc + 4), BEF(pc + 8), BEF(pc + 12)); } } }
   if (diag) { if (!diagDepth) glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND); glColorMask(1, 1, 1, 1); g_gl.fixedValid = false; }
   if (!p) { Skip("programa não compilou/linkou"); return; }
+  if (!c.up && !diag && SkinOffscreen(f, c, *p, state)) return;
   UseProgram(p->id);
   if (relBase >= 0) ConsumeSkinJob(f, c);
   UploadConstants(p->vc, p->vcCount, Field(state, kVertexConstants), c.vs, p->lastVc, p->vcSeq);

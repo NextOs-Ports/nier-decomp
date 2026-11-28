@@ -1131,7 +1131,7 @@ void FlushPass() {
   const bool skipThis = !skipPasses.empty() && std::find(skipPasses.begin(), skipPasses.end(), int(g_passInFrame)) != skipPasses.end();
   if (const char* pd = std::getenv("NXGL_PASS_DUMP")) if (std::atoi(pd) == int(g_passInFrame)) {  // diagnóstico: desenhos do passe
     static int n = 0;
-    if (n++ == 10) for (const Op& o : P.ops) if (o.draw) std::fprintf(stderr, "[nxgl-passe %u] prog %u %s %u vtx/idx, vp %.0fx%.0f, mistura %d\n", g_passInFrame, o.d.key.prog, o.d.indexed ? "idx" : "vtx", o.d.count, o.d.vp.width, o.d.vp.height, int(o.d.key.blend));
+    if (n++ == 10) for (const Op& o : P.ops) if (o.draw) std::fprintf(stderr, "[nxgl-passe %u] prog %u %s %u vtx/idx, vp %.0fx%.0f, mistura %d cor %X z %d/%d/%d cull %d pre %d\n", g_passInFrame, o.d.key.prog, o.d.indexed ? "idx" : "vtx", o.d.count, o.d.vp.width, o.d.vp.height, int(o.d.key.blend), o.d.key.colorMask, o.d.key.depthTest, o.d.key.depthWrite, o.d.key.depthFunc, o.d.key.cull, o.d.key.pad >> 4);
   }
   ++g_passInFrame;
   for (const Op& op : P.ops) {
