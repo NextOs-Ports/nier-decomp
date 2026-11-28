@@ -845,6 +845,8 @@ void ReadProfile(Slot& s) {
       for (size_t k = 0; k < idx.size() && k < 30; ++k) { const auto& a = g_prof[idx[k]]; if (!a.n) continue;
         std::fprintf(stderr, " | #%zu %ux%u %ud p%u %s%s%s %.2f", idx[k], a.w, a.h, a.draws, a.prog, a.d ? "Z" : "", a.cc ? "c" : "", a.cd ? "z" : "", a.ms / double(a.n)); }
       std::fprintf(stderr, "\n");
+      static const bool all = std::getenv("NXGL_GPU_PROFILE") && std::getenv("NXGL_GPU_PROFILE")[0] == '2';  // todos os passes, na ordem
+      if (all) for (size_t k = 0; k < g_prof.size(); ++k) { const auto& a = g_prof[k]; if (a.n) std::fprintf(stderr, "[nxgl-gpu-passe] #%zu %ux%u %ud p%u %s%s%s %.2f\n", k, a.w, a.h, a.draws, a.prog, a.d ? "Z" : "", a.cc ? "c" : "", a.cd ? "z" : "", a.ms / double(a.n)); }
       g_prof.clear(); g_profFrameMs = 0; g_profFrames = 0;
     }
   }
@@ -1867,9 +1869,14 @@ void nxglDisable(GLenum cap) {
 void nxglDisableVertexAttribArray(GLuint index) { if (index < 16) S.attribs[index].enabled = false; }
 void nxglDiscardFramebufferEXT(GLenum, GLsizei num, const GLenum* att) {
   bool depth = false;
-  for (GLsizei i = 0; i < num; ++i) if (att[i] == GL_DEPTH_ATTACHMENT || att[i] == GL_STENCIL_ATTACHMENT) depth = true;
-  if (!depth) return;
+  bool colorAtt = false;
+  for (GLsizei i = 0; i < num; ++i) if (att[i] == GL_DEPTH_ATTACHMENT || att[i] == GL_STENCIL_ATTACHMENT) depth = true; else if (att[i] == GL_COLOR_ATTACHMENT0) colorAtt = true;
   GFbo* f = nullptr; if (S.fbo) { auto it = g_fbos.find(S.fbo); if (it != g_fbos.end()) f = &it->second; }
+  if (colorAtt && f && f->color) {  // conteúdo de cor sem valor (o próximo passe regrava tudo): entra sem carregar da memória
+    if (P.open && P.colorTex == f->color) FlushPass();
+    auto it = g_texs.find(f->color); if (it != g_texs.end()) it->second.discarded = true;
+  }
+  if (!depth) return;
   if (!f || !f->depth) return;
   if (P.open && P.depthTex == f->depth) P.depthDiscard = true;
   else { auto it = g_texs.find(f->depth); if (it != g_texs.end()) it->second.discarded = true; }
