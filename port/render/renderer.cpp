@@ -2371,6 +2371,13 @@ void AuditBufferImage(const Frame& work) {
 
 void PresentToWindow() {
   auto it = g_targets.find(g_mainTarget);
+#ifdef NIER_RENDER_VULKAN
+  if (it != g_targets.end()) {  // Aquário: alvo principal direto na tela (sem passe de apresentação)
+    GLuint shown = it->second.texture;
+    if (it->second.holder) if (auto h = g_resolved.find(it->second.holder); h != g_resolved.end() && h->second.texture) shown = h->second.texture;
+    if (nxgl::PresentDirect(shown)) { eglSwapBuffers(g_eglDisplay, g_eglSurface); return; }
+  }
+#endif
   int ww = 1280, wh = 720;
 #ifdef NIER_RENDER_VULKAN
   nxgl::PresentSize(ww, wh);

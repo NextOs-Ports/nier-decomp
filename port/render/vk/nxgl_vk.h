@@ -120,7 +120,10 @@ struct Stats {
 };
 Stats TakeStats();
 const char* DeviceName();
-void PresentSize(int& w, int& h);  // quadro padrão (o renderer apresenta nele): 640x360 na Mali, 1280x720 no PC
+void PresentSize(int& w, int& h);
+// Aquário: mostra esta textura (alvo interno, de cima para baixo) direto no buffer de tela com uma cópia, sem o passe de
+// apresentação do renderer. Falso = sem tela (PC) ou NXGL_PRESENT_PASS=1: o renderer apresenta como no GLES.
+bool PresentDirect(GLuint texture);  // quadro padrão (o renderer apresenta nele): 640x360 na Mali, 1280x720 no PC
 // glReadPixels sem esperar a GPU: copia (RGBA8) do FBO ligado e chama `done` na thread de render quando o quadro dessa
 // cópia terminar na GPU (1-2 quadros depois). Para leituras que toleram atraso (exposição automática).
 void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done);

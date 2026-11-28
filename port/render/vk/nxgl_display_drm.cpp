@@ -8,6 +8,7 @@
 #include "nxgl_display.h"
 
 #include <cerrno>
+#include <csignal>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -137,6 +138,9 @@ void FlipLoop() {
 }
 
 void RestoreAtExit() { Restore(); }
+// Corte por tempo (SIGTERM do timeout do lançador) ou Ctrl+C: devolve a tela do menu antes de morrer, senão o plano
+// fica apontando para um buffer liberado e o ES volta com a TV preta.
+void OnSignal(int sig) { Restore(); std::signal(sig, SIG_DFL); std::raise(sig); }
 
 }  // namespace
 
@@ -243,6 +247,8 @@ bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue, uint32_t w, uint32_t 
   g_stop = false;
   g_flipThread = std::thread(FlipLoop);
   std::atexit(RestoreAtExit);
+  std::signal(SIGTERM, OnSignal);
+  std::signal(SIGINT, OnSignal);
   g_active = true;
   std::fprintf(stderr, "[nxgl-tela] %zu buffers %ux%u -> tela %ux%u (plano %u, crtc %u)\n", g_buf.size(), g_w, g_h, g_dispW, g_dispH, g_plane, g_crtc);
   return true;

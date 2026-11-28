@@ -199,6 +199,7 @@ GLuint g_nextName = 1;
 constexpr GLuint kBackbuffer = 0xFFFF0000u;
 uint64_t g_frameSerial = 1;
 uint32_t g_passInFrame = 0;  // índice do passe no quadro (perfil/medida)
+GLuint g_directPresent = 0;  // textura mostrada direto no buffer de tela (sem o passe de apresentação)
 
 // ------------------------------------------------------------------------------------------------ estado GL
 struct Attrib { bool enabled = false; GLint size = 4; GLenum type = GL_FLOAT; bool norm = false; GLsizei stride = 0; GLuint buffer = 0; uintptr_t offset = 0; };
@@ -810,7 +811,7 @@ void ReadProfile(Slot& s) {
       std::vector<size_t> idx(g_prof.size()); for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
       std::sort(idx.begin(), idx.end(), [](size_t a, size_t b) { return g_prof[a].ms > g_prof[b].ms; });
       std::fprintf(stderr, "[nxgl-gpu] %.2f ms/quadro de GPU em %zu passes; maiores:", g_profFrameMs / double(g_profFrames), g_prof.size());
-      for (size_t k = 0; k < idx.size() && k < 12; ++k) { const auto& a = g_prof[idx[k]]; if (!a.n) continue;
+      for (size_t k = 0; k < idx.size() && k < 30; ++k) { const auto& a = g_prof[idx[k]]; if (!a.n) continue;
         std::fprintf(stderr, " | #%zu %ux%u %ud p%u %s%s%s %.2f", idx[k], a.w, a.h, a.draws, a.prog, a.d ? "Z" : "", a.cc ? "c" : "", a.cd ? "z" : "", a.ms / double(a.n)); }
       std::fprintf(stderr, "\n");
       g_prof.clear(); g_profFrameMs = 0; g_profFrames = 0;
@@ -864,10 +865,12 @@ void EndFrame() {
   if (nxgl::display::Active()) {
     FlushPass();
     BeginRecording();
-    auto bit = g_texs.find(kBackbuffer);
+    const bool direct = g_directPresent != 0;
+    auto bit = g_texs.find(direct ? g_directPresent : kBackbuffer);
+    g_directPresent = 0;
     if (bit != g_texs.end() && bit->second.img) {
       GTex& bb = bit->second;
-      EnsureTransfer(kBackbuffer, bb);
+      EnsureTransfer(bit->first, bb);
       VkImage dst = nxgl::display::Next(scanIndex);
       VkCommandBuffer cb = Cur().main;
       Barrier(cb, bb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -879,7 +882,9 @@ void EndFrame() {
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
       VkImageBlit bl{};
       bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      bl.srcOffsets[0] = {0, int32_t(bb.h), 0}; bl.srcOffsets[1] = {int32_t(bb.w), 0, 1};  // desvira
+      // quadro padrão está na convenção GL (linha 0 = base): desvira; alvo interno já está de cima para baixo
+      if (direct) { bl.srcOffsets[0] = {0, 0, 0}; bl.srcOffsets[1] = {int32_t(bb.w), int32_t(bb.h), 1}; }
+      else { bl.srcOffsets[0] = {0, int32_t(bb.h), 0}; bl.srcOffsets[1] = {int32_t(bb.w), 0, 1}; }
       bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       bl.dstOffsets[1] = {int32_t(nxgl::display::Width()), int32_t(nxgl::display::Height()), 1};
       vkCmdBlitImage(cb, bb.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
@@ -1319,6 +1324,12 @@ void InitDevice() {
 }  // namespace
 
 namespace nxgl {
+bool PresentDirect(GLuint texture) {
+  static const bool off = Env("NXGL_PRESENT_PASS");  // A/B: volta ao passe de apresentação do renderer
+  if (off || !nxgl::display::Active() || !texture || g_texs.find(texture) == g_texs.end()) return false;
+  g_directPresent = texture;
+  return true;
+}
 void PresentSize(int& w, int& h) { InitDevice(); w = int(g_presentW); h = int(g_presentH); }
 void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done) {
   if (w <= 0 || h <= 0) return;
