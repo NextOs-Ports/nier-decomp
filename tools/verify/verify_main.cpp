@@ -480,6 +480,52 @@ int main(int argc, char** argv) {
         if (spec.count(k)) { bool fl; double fv = 0; gen_value(spec[k], rng, fl, fv); fpr(in, n)->f64 = fv; }
       }
       // Caminhos de ponteiros: "@r3.0.10896=ptr" grava, em (ld32(r3+0))+10896, um valor gerado.
+      if (spec.count("fixture") && spec["fixture"].kind == "material_keys") {
+        const uint32_t pos = 0x8000 + rng() % 16;
+        const int32_t count = i % 13 == 0 ? -1 : int32_t(rng() % 64);
+        auto put = [&](uint32_t off, uint32_t value) {
+          value = __builtin_bswap32(value);
+          std::memcpy(s.data()+off, &value, 4);
+        };
+        put(pos,uint32_t(count));
+        in.r3.u64 = kScratch + pos;
+        in.r4.u64 = uint32_t(rng());
+        const int hit = count > 0 && i % 3 ? int(rng() % count) : -1;
+        for (int j = 0; j < count; ++j) put(pos+4+108*j,j == hit || (j == hit+1 && hit>=0 && i%2) ? in.r4.u32 : uint32_t(rng()));
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "matrix_alias") {
+        if (i % 4 == 1) in.r3.u64 = in.r4.u32;
+        if (i % 4 == 2) in.r3.u64 = in.r5.u32 + 16;
+        if (i % 4 == 3) in.r4.u64 = in.r5.u32;
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "mix_alias") {
+        if (i % 4 == 1) in.r4.u64 = in.r3.u32;
+        if (i % 4 == 2) in.r4.u64 = in.r3.u32 + 4;
+        if (i % 4 == 3) in.r3.u64 = in.r4.u32 + 4;
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "string_table") {
+        const size_t table = 0x8000 + rng() % 32, key = table + 2048;
+        size_t cursor = table;
+        std::vector<std::string> names;
+        unsigned count = i % 11 ? 1 + rng() % 17 : 0;
+        for (unsigned j = 0; j < count; ++j) {
+          std::string name = "material_";
+          name += std::string(1 + rng() % 40, char(1 + rng() % 255));
+          if (j && j % 5 == 0) name = names.front();
+          if (j == 0 && i % 13 == 0 && count > 1) name.clear();
+          std::memcpy(s.data() + cursor, name.c_str(), name.size() + 1);
+          cursor += name.size() + 1;
+          names.push_back(name);
+        }
+        s[cursor] = s[cursor + 1] = 0;
+        std::string needle = count ? names[rng() % count] : "absent";
+        if (i % 4 == 1) needle += "x";
+        if (i % 4 == 2 && !needle.empty()) needle.pop_back();
+        if (i % 4 == 3) needle.clear();
+        std::memcpy(s.data() + key, needle.c_str(), needle.size() + 1);
+        in.r3.u64 = kScratch + table;
+        in.r4.u64 = kScratch + key;
+      }
       // Cada passo intermediário recebe um ponteiro válido para a área de teste.
       for (auto& [key, arg] : spec) {
         if (key.empty() || key[0] != '@') continue;

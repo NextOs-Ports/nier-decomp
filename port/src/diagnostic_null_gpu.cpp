@@ -7,7 +7,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
+#include <bit>
+#include <cstring>
 #include <rex/graphics/graphics_system.h>
+#include <rex/graphics/register_file.h>
 #include <rex/system/gpu_plugin.h>
 namespace rex::graphics {
 class NextOSCommandProcessor final : public CommandProcessor {
@@ -22,6 +25,21 @@ class NextOSCommandProcessor final : public CommandProcessor {
       std::fprintf(stderr, "NIER_DIAG swaps=%u monotonic=%.6f (no rendering)\n", n, stamp);
   }
  protected:
+  // The 512 float4 shader registers have no MMIO side effects. Keep their
+  // guest-visible values and store order without dispatching each component.
+  void WriteRegistersFromMem(uint32_t first, uint32_t* source, uint32_t count) override {
+    constexpr uint32_t begin = 0x4000, end = 0x4800;
+    if (first < begin || first >= end || count > end - first) {
+      CommandProcessor::WriteRegistersFromMem(first, source, count);
+      return;
+    }
+    volatile uint32_t* dst = register_file_->values + first;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t word;
+      std::memcpy(&word, source + i, sizeof word);
+      dst[i] = std::byteswap(word);
+    }
+  }
   bool SetupContext() override { return true; }
   void ShutdownContext() override {}
   Shader* LoadShader(xenos::ShaderType, uint32_t, const uint32_t*, uint32_t) override { return nullptr; }

@@ -1,3 +1,4 @@
+#include <bitset>
 // Renderizador GLES2 do NieR. Ver renderer.h e docs/RENDER.md.
 //
 // Thread do jogo (ganchos): copia o estado do device, traduz/acha os shaders (cache por hash), converte os
@@ -172,8 +173,13 @@ struct Frame {
 };
 size_t Append(Frame& f, const void* p, size_t n) {
   size_t at = (f.blob.size() + 15) & ~size_t(15);
-  f.blob.resize(at + n);
-  if (p) std::memcpy(f.blob.data() + at, p, n);
+  if (p && n) {
+    f.blob.resize(at);
+    const auto* bytes = static_cast<const uint8_t*>(p);
+    f.blob.insert(f.blob.end(), bytes, bytes + n);
+  } else {
+    f.blob.resize(at + n);
+  }
   return at;
 }
 
@@ -207,6 +213,27 @@ void RecordSkip(const char* reason) {
   Cmd c{Kind::Skip};
   c.skipReason = reason;
   g_building.cmds.push_back(c);
+}
+
+// Effect passes may load ALU constants from GPU memory without updating the
+// device's shadow registers. Preserve those values only in recorded draw states.
+struct MaterialConstants {
+  std::array<std::array<uint8_t, 16>, 512> values;
+  std::bitset<512> present;
+  std::vector<uint16_t> touched;
+};
+std::mutex g_materialMutex;
+std::unordered_map<uint32_t, MaterialConstants> g_materialConstants;
+
+void ApplyMaterialConstants(uint32_t device, uint8_t* state) {
+  std::lock_guard lock(g_materialMutex);
+  auto it = g_materialConstants.find(device);
+  if (it == g_materialConstants.end()) return;
+  auto& material = it->second;
+  uint8_t* bank = state + (kVertexConstants - kStateBegin);
+  static_assert(kPixelConstants == kVertexConstants + 256 * 16);
+  for (uint16_t index : material.touched)
+    std::memcpy(bank + index * 16, material.values[index].data(), 16);
 }
 
 // ---------------------------------------------------------------- GL (thread de render)
@@ -475,9 +502,9 @@ Target& DirectTarget(uint64_t key, int w, int h) {
   ClearOncePerFrame(t);
   return t;
 }
-void ApplyPendingClear(Target& t, GLuint fbo, int w, int h) {
+void ApplyPendingClear(Target& t, GLuint fbo, int w, int h, float extraScale = 1.0f) {
   if (t.pendingClears.empty()) return;
-  const float s = Scale();
+  const float s = Scale() * extraScale;
   BindFbo(fbo);
   g_gl.fixedValid = false;
   glColorMask(1, 1, 1, 1);
@@ -532,8 +559,23 @@ Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
 // Conferência de mudança com recuo (regime ≤ 1 ms/quadro na Mali): textura que não muda é conferida a cada
 // 2, 4, … 64 quadros; a que já mudou alguma vez, no máximo a cada 8 (texto novo aparece em < 0,3 s a 30 fps);
 // a que muda sempre (planos de vídeo) volta a ser conferida todo quadro.
-struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; };
-std::unordered_map<uint64_t, Texture> g_textures;
+struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull, capturedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; bool linearRgb = false; };
+struct GuestTextureKey {
+  uint64_t surface, layout; uint32_t mip;
+  bool operator==(const GuestTextureKey&) const = default;
+};
+struct GuestTextureHash {
+  size_t operator()(const GuestTextureKey& key) const {
+    return std::hash<uint64_t>{}(key.surface ^ (key.layout * 0x9e3779b97f4a7c15ull) ^ (uint64_t(key.mip) << 7));
+  }
+};
+GuestTextureKey GuestTextureView(const xenos::TextureFetch& t, bool linear, uint8_t filters = 255) {
+  const uint64_t layout = t.format | (uint64_t(t.swizzle) << 6) | (uint64_t(t.endian) << 18) |
+      (uint64_t(t.pitch) << 20) | (uint64_t(t.packedMips) << 35) | (uint64_t(t.tiled) << 36) |
+      (uint64_t(t.clampX) << 37) | (uint64_t(t.clampY) << 40) | (uint64_t(linear) << 43) | (uint64_t(filters) << 44);
+  return {TexKey(t), layout | (uint64_t(t.maxMip) << 52), filters != 255 ? t.mipBase : 0};
+}
+std::unordered_map<GuestTextureKey, Texture, GuestTextureHash> g_textures;
 std::vector<uint8_t> g_pixels;
 GLuint g_white = 0;
 
@@ -610,14 +652,20 @@ std::atomic<uint64_t> g_fsUpdates{0}, g_fsDropped{0}, g_fsMaxBurst{0};
 std::atomic<uint64_t> g_triHits{0}, g_triMisses{0}, g_recordNs{0}, g_recordCpuNs{0};  // perfil da thread de captura
 std::atomic<uint64_t> g_recPhaseNs[7];  // RecordDraw por etapa: shaders, estado, índices, vértices, IB, skin, resto
 std::atomic<uint64_t> g_gameWaitNs{0};  // tempo da thread de render em decodificação/envio de texturas (por janela de log)
-GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved);
-GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true) {
+GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool requestLinear, bool& linear, uint8_t filters);
+GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true, uint32_t gammaMask = 0, uint8_t filters = 255) {
   auto t0 = Clock::now();
-  GLuint id = TextureForImpl(t, allowResolved);
+  bool linear = false;
+  GLuint id = TextureForImpl(t, allowResolved, gammaMask == 7, linear, filters);
+#ifdef NIER_RENDER_VULKAN
+  if (gammaMask && !linear) {
+    if (GLuint derived = nxgl::GammaTexture(id, gammaMask)) id = derived;
+  }
+#endif
   g_textureMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   return id;
 }
-GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
+GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool requestLinear, bool& linear, uint8_t filters) {
   uint64_t key = TexKey(t);
   static const bool abNoResolved = std::getenv("NIER_AB_UP_GUEST") != nullptr;  // A/B: UP lê sempre a memória
   if (auto r = g_resolved.find(key); r != g_resolved.end() && (allowResolved || r->second.from3D) && !(abNoResolved && !allowResolved)) {
@@ -640,10 +688,14 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
     if (++seen[k] == 1) std::fprintf(stderr, "[nier-gl] textura sem suporte: formato %u dimensão %u (%ux%u)\n", t.format, t.dimension, t.width, t.height);
     Skip("formato/dimensão de textura não suportado (branco)"); return White();
   }
-  Texture& tex = g_textures[key ^ uint64_t(t.format) << 58];
+  static const bool useLinearRgb = std::getenv("NIER_LEGACY_GAMMA_CACHE") == nullptr;
+  const bool direct = requestLinear && useLinearRgb && (t.format == xenos::kDXT1 || t.format == xenos::kDXT3 || t.format == xenos::kDXT5);
+  Texture& tex = g_textures[GuestTextureView(t, direct, filters)];
+  linear = tex.linearRgb;
   uint64_t frame = g_frames.load();
   tex.lastUsed = frame;
-  if (tex.id && (tex.checkedFrame == frame || frame < tex.nextCheck)) return tex.id;
+  const bool capture = t_recPages && tex.capturedFrame != frame;
+  if (!capture && tex.id && (tex.checkedFrame == frame || frame < tex.nextCheck)) return tex.id;
   tex.checkedFrame = frame;
   uint32_t bpe = xenos::BytesPerElement(t.format);
   bool block = xenos::Block(t.format);
@@ -651,9 +703,26 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
   uint32_t pitchE = std::max(block ? t.pitch / 4 : t.pitch, bw);
   uint32_t span = ((pitchE + 31) & ~31u) * ((bh + 31) & ~31u) * bpe;
   if (t.tiled) span = std::max(4096u, span);  // tiled tail may use another bank in the same 4 KiB page
+  // Record resident textures for replay without retiring and rebuilding the entire GPU cache.
+  if (capture) {
+    Physical(t.base, span);
+    tex.capturedFrame = frame;
+  }
   auto ts = Clock::now();
   // Planos de vídeo (k8 reenviado): o quadro novo muda tudo, 64 amostras bastam e poupam ~1,4 MB de leitura.
   uint64_t sig = Signature(t.base, span, t.format == xenos::k8 && tex.uploads >= 2);
+  xenos::MipRegion mipRegions[13];
+  static const bool authoredMips = std::getenv("NIER_GENERATED_MIPS") == nullptr;
+  const unsigned mipCount = (authoredMips && g_config.mipmaps && filters < 64 && ((filters >> 4) & 3) != 2)
+      ? xenos::SquareBcMips(t, mipRegions) : 0;
+  uint32_t previous = 0;
+  for (unsigned level = 0; level < mipCount; ++level) {
+    const auto& region = mipRegions[level];
+    if (level && region.fetch.base == previous) continue;  // a packed tail shares pages
+    if (capture) Physical(region.fetch.base, region.bytes);
+    sig = sig * 1099511628211ull ^ Signature(region.fetch.base, region.bytes);
+    previous = region.fetch.base;
+  }
   auto td = Clock::now();
   g_sigMs += std::chrono::duration<double, std::milli>(td - ts).count();
   if (tex.id && sig == tex.signature) {
@@ -757,21 +826,53 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
       glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
     }
   }
-  if (fresh || tex.glFormat != glFormat) glTexImage2D(GL_TEXTURE_2D, 0, GLint(glFormat), GLsizei(t.width), GLsizei(t.height), 0, glFormat, glType, upload);
-  else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(t.width), GLsizei(t.height), glFormat, glType, upload);
+  const bool pot = (t.width & (t.width - 1)) == 0 && (t.height & (t.height - 1)) == 0;
+  std::vector<xenos::MipPixels> authored;
+  for (unsigned level = 0; level < mipCount; ++level) {
+    const auto& region = mipRegions[level];
+    auto& m = authored.emplace_back();
+    m.width = region.fetch.width; m.height = region.fetch.height;
+    if (!xenos::DecodeLevelAt(Physical, region.fetch, region.x, region.y, m.rgba)) {
+      authored.clear();
+      break;
+    }
+  }
+  if (!authored.empty() && std::getenv("NIER_TEXTURE_TRACE")) {
+    static unsigned reported = 0;
+    if (reported++ < 8) std::fprintf(stderr, "[nier-mips] %ux%u fmt=%u mipBase=%08X levels=%zu\n",
+                                      t.width, t.height, t.format, t.mipBase, authored.size());
+  }
+  const bool mip = !authored.empty() || (g_config.mipmaps && pot && fresh && (t.width > 16 || t.height > 16) &&
+                   (filters == 255 || ((filters >> 4) & 3) != 2));
+#ifdef NIER_RENDER_VULKAN
+  linear = direct && nxgl::UploadLinearRgb(tex.id, t.width, t.height, g_pixels, mip, authored);
+#endif
+  if (!linear) {
+    if (fresh || tex.linearRgb || tex.glFormat != glFormat)
+      glTexImage2D(GL_TEXTURE_2D, 0, GLint(glFormat), GLsizei(t.width), GLsizei(t.height), 0, glFormat, glType, upload);
+    else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(t.width), GLsizei(t.height), glFormat, glType, upload);
+    if (authored.empty()) {
+      if (mip) glGenerateMipmap(GL_TEXTURE_2D);
+    } else {
+      for (size_t i = 0; i < authored.size(); ++i) {
+        const auto& m = authored[i];
+        glTexImage2D(GL_TEXTURE_2D, GLint(i + 1), GL_RGBA, m.width, m.height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, m.rgba.data());
+      }
+    }
+  }
+  tex.linearRgb = linear;
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   tex.glFormat = glFormat;
   ++tex.uploads;
   g_uploadMs += std::chrono::duration<double, std::milli>(Clock::now() - tu).count();
-  // Mali-450: textura minificada sem mipmap satura a banda e segura a CPU (medido no Rayman).
-  bool pot = (t.width & (t.width - 1)) == 0 && (t.height & (t.height - 1)) == 0;
-  if (g_config.mipmaps && pot && tex.uploads == 1 && (t.width > 16 || t.height > 16)) {
-    glGenerateMipmap(GL_TEXTURE_2D);  // LEVE_OK: só no 1º envio da textura (tex.uploads == 1), textura estática POT
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
-  } else {
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  }
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  const bool pointMin = filters != 255 && ((filters >> 2) & 3) == 0;
+  const bool blendMips = filters != 255 && ((filters >> 4) & 3) == 1;
+  GLenum minFilter = pointMin ? GL_NEAREST : GL_LINEAR;
+  if (mip) minFilter = pointMin ? (blendMips ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)
+                                : (blendMips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filters != 255 && (filters & 3) == 0 ? GL_NEAREST : GL_LINEAR);
   const GLint wrap[] = {GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE};
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (pot || t.clampX >= 2) ? wrap[std::min(t.clampX, 2u)] : GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (pot || t.clampY >= 2) ? wrap[std::min(t.clampY, 2u)] : GL_CLAMP_TO_EDGE);
@@ -785,6 +886,7 @@ struct HdrUniform { bool active=false;GLint gain=-1,bias=-1;std::array<float,4> 
 struct Program {
   std::vector<HdrUniform> hdr;
   ConstantLod lod;
+  std::array<uint8_t, 32> filterInstructions;
   GLuint id = 0;
   GLint vc = -1, pc = -1, alphaFunc = -1, alphaRef = -1, wideScale = -1;
   std::vector<std::pair<int, GLint>> bools;    // (índice, local)
@@ -1015,7 +1117,20 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   std::snprintf(vn, sizeof vn, "%016llX_vs", (unsigned long long)vs->key);
   std::snprintf(pn, sizeof pn, "%016llX_ps%s", (unsigned long long)ps->key, alphaTest ? "" : "_na");
   static const char* flatPs = "#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
-  std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? ps->source : StripAlphaTest(ps->source), ps->textureMask, gammaChannels),ps->textureMask,hdrChannels));
+  std::string pixelSource = ps->source;
+  p.filterInstructions.fill(255);
+  size_t note;
+  while ((note = pixelSource.find("// NIER_FILTER ")) != std::string::npos) {
+    unsigned slot = 0, mode = 0;
+    if (std::sscanf(pixelSource.c_str()+note, "// NIER_FILTER %u %u", &slot, &mode) == 2 && slot < 32 && mode < 64) {
+      uint8_t& value = p.filterInstructions[slot];
+      value = (value == 255 || value == mode) ? uint8_t(mode) : 254;
+    }
+    const size_t begin = pixelSource.rfind('\n',note) + 1;
+    const size_t end = pixelSource.find('\n',note);
+    pixelSource.erase(begin,end == std::string::npos ? end : end+1-begin);
+  }
+  std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
   const bool compLut = CompLutOn() && ps->key == kCompositionPs && !flat;
   if (compLut) {
@@ -1167,11 +1282,11 @@ GLenum BlendOp(uint32_t v) {
   return v < 5 ? m[v] : GL_FUNC_ADD;
 }
 float g_vpScale = 1.0f;  // partículas em meia resolução: o viewport do jogo vai para o alvo de 1/2
-void ApplyFixedState(const uint8_t* state) {
+void ApplyFixedState(const uint8_t* state, float extraScale) {
   float xs = std::fabs(BEF(Field(state, kViewport))), xo = BEF(Field(state, kViewport + 4));
   float ys = std::fabs(BEF(Field(state, kViewport + 8))), yo = BEF(Field(state, kViewport + 12));
   float zs = BEF(Field(state, kViewport + 16)), zo = BEF(Field(state, kViewport + 20));
-  float s = Scale() * g_vpScale;
+  float s = Scale() * g_vpScale * extraScale;
   GLint vp[4] = {GLint(std::lround((xo - xs) * s)), GLint(std::lround((yo - ys) * s)), GLint(std::lround(2 * xs * s)), GLint(std::lround(2 * ys * s))};
   float n = zo, f = zo + zs;
   if (zs == 0 && zo == 0) { n = 0; f = 1; }
@@ -1875,7 +1990,7 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   if (allFront && total && (sx1 - sx0) * 0.5f * float(g_config.renderWidth) < 0.5f && (sy1 - sy0) * 0.5f * float(g_config.renderHeight) < 0.5f) { ++g_skinCulled; ++pp.second; return true; }
   return false;
 }
-struct Redirect { uint64_t key = 0; int w = 0, h = 0; bool passStart = false; bool skip = false; };
+struct Redirect { uint64_t key = 0; int w = 0, h = 0; bool passStart = false; bool skip = false; float scale = 1.0f; };
 std::vector<Redirect> g_redirects;
 uint32_t g_bloomSkips = 0;
 // C1-J1 agrupamentos por malha estática (GP da Utgard sombreia a FAIXA de vértices de cada chamada): a malha do
@@ -2227,13 +2342,13 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não pode crescer a memória sem fim
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
   Target& drawTarget = rd.key ? DirectTarget(rd.key, rd.w, rd.h) : CurrentTarget(state);
-  if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && !it->second.pendingClears.empty()) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h);
+  if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && !it->second.pendingClears.empty()) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h, rd.scale);
   if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
   auto t1 = Clock::now();
   g_pTarget += Ms(t0, t1);
-  ApplyFixedState(state);
+  ApplyFixedState(state, rd.scale);
   if (g_halfRoute) {  // over -> cor pré-multiplicada + transmitância no alfa (composição: dst*a + cor)
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
@@ -2310,19 +2425,29 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       float lod=BEF(Field(state,kVertexConstants+16*p->lod.index+4*p->lod.component));
       if(std::isfinite(lod)&&lod>=0&&lod<=15&&std::fabs(lod-std::round(lod))<0.001f){unsigned level=unsigned(std::round(lod));auto view=t;view.width=std::max(1u,t.width>>level);view.height=std::max(1u,t.height>>level);if(g_resolved.count(TexKey(view)))sampled=view;}
     }
-    GLuint id = (BE32(fetch) & 3) == 2 && g_abMode != 12 ? TextureFor(sampled, !c.up || resolvedInUi) : White();  // AB 12: textura 1x1
+    const uint32_t gammaMask = (gammaTex & (15ull << (4 * unit))) ? uint32_t((gammaCh >> (4 * unit)) & 15) : 0;
+    uint8_t filters = 255;
 #ifdef NIER_RENDER_VULKAN
-    if (uint32_t gm = uint32_t((gammaTex >> (4 * unit)) & 15)) {
-      uint32_t m = uint32_t((gammaCh >> (4 * unit)) & 15);
-      GLuint g = nxgl::GammaTexture(id, m);
-      if (g) id = g;
-      else { static int w = 0; if (w++ < 4) std::fprintf(stderr, "[nier-gl] gama pré-decodificada indisponível (unidade %d)\n", unit); }
-      (void)gm;
+    static const bool guestFilters = std::getenv("NIER_LEGACY_FILTERS") == nullptr;
+    const unsigned instruction = p->filterInstructions[slot];
+    // Depth, HDR and resolve views keep their own sampling path. Missing or
+    // conflicting instruction modes retain the historical behavior.
+    if (guestFilters && instruction < 64 &&
+        (sampled.format == xenos::kDXT1 || sampled.format == xenos::kDXT3 ||
+         sampled.format == xenos::kDXT5 || sampled.format == xenos::k8888)) {
+      unsigned mode = 0;
+      for (unsigned shift : {0u,2u,4u}) {
+        unsigned f = (instruction >> shift) & 3;
+        mode |= (f == 3 ? (sampled.filter >> shift) & 3 : f) << shift;
+      }
+      if (!sampled.mipBase || !sampled.maxMip) mode = (mode & 15) | 32;
+      if (sampled.minMip == 0) filters = uint8_t(mode);
     }
 #endif
+    GLuint id = (BE32(fetch) & 3) == 2 && g_abMode != 12 ? TextureFor(sampled, !c.up || resolvedInUi, gammaMask, filters) : White();
     BindTexture(unit, id);
     if(size_t(unit)<p->hdr.size()&&p->hdr[unit].active){
-      auto found=g_textures.find(TexKey(sampled)^(uint64_t(sampled.format)<<58));
+      auto found=g_textures.find(GuestTextureView(sampled, false));
       if(found!=g_textures.end()){auto& tex=found->second;auto& u=p->hdr[unit];
         if(u.lastGain!=tex.hdrGain||u.lastBias!=tex.hdrBias){std::array<float,4> gain,bias;for(unsigned c=0;c<4;++c){gain[c]=std::sqrt(tex.hdrGain[c]*0.25f);bias[c]=tex.hdrBias[c]*0.25f;}glUniform4fv(u.gain,1,gain.data());glUniform4fv(u.bias,1,bias.data());u.lastGain=tex.hdrGain;u.lastBias=tex.hdrBias;}
       }
@@ -2482,6 +2607,15 @@ bool FullOverwrite(const Frame& f, const Cmd& n) {
   if (n.vertexCount == 3) return lo[0] <= -0.999f && lo[1] <= -0.999f && hi[0] >= 2.999f && hi[1] >= 2.999f ? true : (lo[0] <= -2.999f || lo[1] <= -2.999f) && hi[0] >= 0.999f && hi[1] >= 0.999f;
   return lo[0] <= -0.999f && lo[1] <= -0.999f && hi[0] >= 0.999f && hi[1] >= 0.999f;
 }
+bool SamplesShadowMap(const uint8_t* state, const GuestShader* shader) {
+  for (uint32_t mask = shader ? shader->textureMask : 0; mask; mask &= mask - 1) {
+    unsigned unit = std::countr_zero(mask);
+    auto t = xenos::DecodeFetch(Field(state, kFetchConstants + 24 * unit));
+    if (t.format == xenos::k248 && t.width == t.height && t.width >= 1024) return true;
+  }
+  return false;
+}
+
 void PlanDirectPasses(const Frame& f) {
   g_redirects.assign(f.cmds.size(), Redirect{});
   g_resolveDirect.assign(f.cmds.size(), 0);
@@ -2500,6 +2634,13 @@ void PlanDirectPasses(const Frame& f) {
       // (pós-processo em pingue-pongue: lê a cópia e regrava o alvo inteiro): aí a troca de textura basta, sem cópia.
       static bool noOver = std::getenv("NIER_NO_OVERWRITE_ALIAS") != nullptr;  // A/B
       if (n.kind == Kind::Draw && !noKeep) g_resolveKeep[i] = (noOver || !FullOverwrite(f, n)) ? 1 : 2;  // 2 = troca só a cor
+      if (n.kind == Kind::Resolve && n.fetch == SIZE_MAX && !noKeep) {
+        const uint32_t clear = n.flags & 0x300;
+        // A color-only clear allows swapping color but the following water and
+        // translucent meshes must still test the scene's original depth.
+        if (n.hasRect || clear == 0x200) g_resolveKeep[i] = 1;
+        else if (clear == 0x100) g_resolveKeep[i] = 2;
+      }
       break;
     }
   }
@@ -2539,10 +2680,25 @@ void PlanDirectPasses(const Frame& f) {
       }
       if (ok) {
         uint64_t key = TexKey(t);
-        int tw = std::max(1, int(t.width * s)), th = std::max(1, int(t.height * s));
-        // This chain also drives luminance adaptation: every level must be current.
+        float maskScale = 1.0f;
+#ifdef NIER_RENDER_VULKAN
+        static const float requested = [] {
+          const char* v = std::getenv("NIER_SHADOW_MASK_SCALE");
+          if (!v) return 1.0f;
+          char* end = nullptr;
+          const float scale = std::strtof(v, &end);
+          return end != v && !*end && std::isfinite(scale) ? std::clamp(scale, 0.5f, 1.0f) : 1.0f;
+        }();
+        if (requested < 1.0f && t.format == xenos::k8 && t.width >= 256 &&
+            std::any_of(draws.begin(), draws.end(), [&](size_t d) {
+              auto& draw = f.cmds[d];
+              return SamplesShadowMap(f.blob.data() + draw.state, draw.ps);
+            })) maskScale = requested;
+#endif
+        int tw = std::max(1, int(t.width * s * maskScale)), th = std::max(1, int(t.height * s * maskScale));
         const bool skipThisFrame = false;
-        for (size_t k = 0; k < draws.size(); ++k) g_redirects[draws[k]] = Redirect{key, tw, th, k == 0, skipThisFrame};
+        for (size_t k = 0; k < draws.size(); ++k)
+          g_redirects[draws[k]] = Redirect{key, tw, th, k == 0, skipThisFrame, maskScale};
         g_resolveDirect[i] = 1;
         ++g_directPasses;
         if (skipThisFrame) ++g_bloomSkips;
@@ -2562,10 +2718,7 @@ void PlanDirectPasses(const Frame& f) {
     uint64_t key = TargetKeyOf(st);
     uint32_t mask = BE32(Field(st, 0x28DC)) & 15, depth = BE32(Field(st, kDepthControl));
     uint8_t cls = 0;
-    bool samplesShadowMap = false;  // PS amostra o mapa de sombra (fmt 22, 1024x1024): passe de recepção de sombra
-    if (c.ps) for (int t = 0; t < 32 && !samplesShadowMap; ++t)
-      if (c.ps->textureMask & (1u << t)) { auto tf = xenos::DecodeFetch(Field(st, kFetchConstants + 24 * t)); samplesShadowMap = tf.format == xenos::k248 && tf.width == tf.height && tf.width >= 1024; }
-    if (!c.up && samplesShadowMap) cls = 4;
+    if (!c.up && SamplesShadowMap(st, c.ps)) cls = 4;
     else if (c.up || g_redirects[i].key) cls = 3;
     else if (keyKind.count(key) && keyKind[key] == 2) cls = 1;
     else if (mask == 0 && (depth & 4)) cls = 2;
@@ -2985,15 +3138,15 @@ bool FrameDumpWanted(const Frame& work) {
   return d >= minDraws;
 }
 void BeginDump() {
-  for (auto& [k, t] : g_textures) if (t.id) glDeleteTextures(1, &t.id);
-  g_textures.clear(); for (auto& t : g_gl.tex) t = ~0u;
   g_dumpPages.clear(); t_recPages = &g_dumpPages;
 }
 void EndDump(const Frame& work) {
   t_recPages = nullptr; g_dumpDone = true;
   std::string path = std::string(std::getenv("NIER_FRAME_DUMP")) + "/frame.bin";
-  DumpWriter w; w.f = std::fopen(path.c_str(), "wb");
+  const std::string temporary = path + ".part";
+  DumpWriter w; w.f = std::fopen(temporary.c_str(), "wb");
   if (!w.f) { std::fprintf(stderr, "[nier-dump] não abriu %s\n", path.c_str()); return; }
+  std::setvbuf(w.f, nullptr, _IOFBF, 256 * 1024);
   w.pod(kDumpMagic); w.pod(g_config.renderWidth); w.pod(g_config.renderHeight);
   // shaders
   std::map<uint64_t, const GuestShader*> shaders;
@@ -3033,7 +3186,13 @@ void EndDump(const Frame& work) {
   }
   w.pod(uint64_t(g_dumpPages.size()));
   for (uint32_t pg : g_dumpPages) { w.pod(pg); w.raw(g_mem.physicalBase + (size_t(pg) << 12), 4096); }
-  long bytes = std::ftell(w.f); std::fclose(w.f);
+  long bytes = std::ftell(w.f);
+  const bool written = !std::ferror(w.f);
+  const bool closed = std::fclose(w.f) == 0;
+  if (!written || !closed || std::rename(temporary.c_str(), path.c_str()) != 0) {
+    std::fprintf(stderr, "[nier-dump] gravação incompleta: %s\n", temporary.c_str());
+    return;
+  }
   std::fprintf(stderr, "[nier-dump] quadro gravado em %s: %zu comandos, %zu shaders, %zu buffers, %zu jobs de skinning, %zu páginas (%.1f MB)\n",
                path.c_str(), work.cmds.size(), shaders.size(), payloads.size(), work.skinJobs.size(), g_dumpPages.size(), bytes / 1048576.0);
 }
@@ -3399,6 +3558,13 @@ void RenderThread() {
 }
 
 // Converte os inputs do VS para float4 no blob. Vértices [first, first+count).
+void ReportVertexFetch(const VertexInput& in) {
+  static std::set<uint32_t> reported;
+  if (reported.insert(in.format).second)
+    std::fprintf(stderr, "[nier-vfetch] formato %u, slot %u, stride %u, offset %u\n",
+                 unsigned(in.format), unsigned(in.slot), unsigned(in.stride), unsigned(in.offset));
+}
+
 bool SnapshotInputs(Cmd& c, const uint8_t* state, int64_t first, uint32_t count, const uint8_t* upData, uint32_t upStride) {
   c.inputCount = uint32_t(std::min<size_t>(c.vs->inputs.size(), kMaxInputs));
   c.vertexCount = count;
@@ -3421,19 +3587,28 @@ bool SnapshotInputs(Cmd& c, const uint8_t* state, int64_t first, uint32_t count,
       int64_t start = first * int64_t(in.stride) * 4 + int64_t(in.offset) * 4;
       int elementBytes = (in.format == 57) ? 12 : (in.format == 38 || in.format == 35) ? 16 : (in.format == 26 || in.format == 32 || in.format == 34 || in.format == 37) ? 8 : 4;
       int64_t end = (first + int64_t(count) - 1) * int64_t(in.stride) * 4 + int64_t(in.offset) * 4 + elementBytes;
-      if (!size || first < 0 || start < 0 || end > int64_t(size)) { RecordSkip("stream de vértice fora do buffer"); return false; }
+      if (!size || first < 0 || start < 0 || end > int64_t(size)) {
+        if (std::getenv("NIER_VERTEX_LAYOUT_TRACE")) {
+          static std::set<std::pair<uint64_t, uint32_t>> seen;
+          if (seen.emplace(c.vs->key,i).second)
+            std::fprintf(stderr, "[nier-vfetch] faixa vs=%016llx ps=%016llx attr=%u slot=%u fmt=%u stride=%u offset=%u first=%lld count=%u size=%u end=%lld\n", (unsigned long long)c.vs->key,(unsigned long long)c.ps->key,i,in.slot,in.format,in.stride,in.offset,(long long)first,count,size,(long long)end);
+        }
+        RecordSkip("stream de vértice fora do buffer");
+        return false;
+      }
       base = Physical(address, size);
       if (!base) { RecordSkip("stream de vértice sem memória"); return false; }
       base += size_t(first) * in.stride * 4;
     }
     if (!ReferenceBuffers() && !c.up) {
       c.vertexData[i] = g_bufferSnapshots.Vertex(in, base, endian, count, g_vertexHalf.load(), g_bufferRecordingFrame);
-      if (!c.vertexData[i]) { RecordSkip("formato de vfetch não suportado"); return false; }
+      if (!c.vertexData[i]) { ReportVertexFetch(in); RecordSkip("formato de vfetch não suportado"); return false; }
       g_building.bufferBytes += c.vertexData[i]->raw.size() + c.vertexData[i]->bytes.size();
       continue;
     }
     c.inputs[i] = Append(g_building, nullptr, size_t(count) * 16);
     if (!ConvertInput(in, base, endian, 0, count, reinterpret_cast<float*>(g_building.blob.data() + c.inputs[i]))) {
+      ReportVertexFetch(in);
       RecordSkip("formato de vfetch não suportado");
       return false;
     }
@@ -3622,6 +3797,35 @@ struct RecordTimer {
     g_recordCpuNs += ThreadCpuNs() - cpu;
   }
 };
+void LoadMaterialConstants(uint32_t device, uint32_t stage, uint32_t first, uint32_t count,
+                           uint32_t object, uint32_t element) {
+  if (stage > 1 || first >= 256 || !count || !object) return;
+  count = std::min(count, 256u - first);
+  const auto* descriptor = Virtual(object, 28);
+  if (!descriptor) return;
+  const uint64_t address = BE32(descriptor + 24) + uint64_t(element) * 16;
+  if (address > UINT32_MAX) return;
+  const auto* values = Virtual(uint32_t(address), count * 16);
+  if (!values) return;
+  std::lock_guard lock(g_materialMutex);
+  auto& material = g_materialConstants[device];
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint16_t index = uint16_t(stage * 256 + first + i);
+    if (!material.present.test(index)) {
+      material.present.set(index);
+      material.touched.push_back(index);
+    }
+    std::memcpy(material.values[index].data(), values + i * 16, 16);
+  }
+}
+void EndMaterialPass(uint32_t device) {
+  std::lock_guard lock(g_materialMutex);
+  auto it = g_materialConstants.find(device);
+  if (it == g_materialConstants.end()) return;
+  it->second.touched.clear();
+  it->second.present.reset();
+}
+
 void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32_t startIndex, uint32_t count, bool indexed) {
   RecordTimer recordTimer;
   static uint64_t calls = 0;
@@ -3637,6 +3841,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   if (!PrepareShaders(c, device)) return;
   recordTimer.Mark(0);
   c.state = Append(g_building, state, kStateSize);
+  ApplyMaterialConstants(device, g_building.blob.data() + c.state);
   recordTimer.Mark(1);
   const uint8_t* copy = g_building.blob.data() + c.state;
   g_srcIndices.clear();
@@ -3743,6 +3948,7 @@ void RecordBeginVertices(uint32_t device, uint32_t primitive, uint32_t vertexCou
   g_pendingUP.device = device; g_pendingUP.primitive = primitive; g_pendingUP.count = vertexCount;
   g_pendingUP.stride = stride; g_pendingUP.data = guestData; g_pendingUP.vs = probe.vs; g_pendingUP.ps = probe.ps;
   g_pendingUP.state.assign(state, state + kStateSize);
+  ApplyMaterialConstants(device, g_pendingUP.state.data());
 }
 
 void RecordDrawUP(uint32_t device, uint32_t primitive, uint32_t vertexCount, const uint8_t* data, uint32_t stride) {
@@ -3759,6 +3965,7 @@ void RecordDrawUPImpl(uint32_t device, uint32_t primitive, uint32_t vertexCount,
   if (frozen) { c.vs = frozen->vs; c.ps = frozen->ps; }
   else if (!PrepareShaders(c, device)) return;
   c.state = Append(g_building, state, kStateSize);
+  if (!frozen) ApplyMaterialConstants(device, g_building.blob.data() + c.state);
   g_srcIndices.clear();
   for (uint32_t i = 0; i < vertexCount; ++i) g_srcIndices.push_back(i);
   if (!Triangulate(primitive, g_srcIndices, g_triIndices)) { RecordSkip("tipo de primitiva não suportado (UP)"); return; }

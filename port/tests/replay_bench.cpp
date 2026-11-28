@@ -32,9 +32,22 @@ int main(int argc, char** argv) {
   };
   for (int k = 0; k < 5; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
   if (const char* ppm = std::getenv("NIER_BENCH_PPM")) {  // imagem do quadro reproduzido (conferência)
-    std::vector<uint8_t> px(1280 * 720 * 4);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0); glReadPixels(0, 0, 1280, 720, GL_RGBA, GL_UNSIGNED_BYTE, px.data());  // LEVE_OK: banco
-    if (FILE* o = std::fopen(ppm, "wb")) { std::fprintf(o, "P6\n1280 720\n255\n"); for (int y = 719; y >= 0; --y) for (int x = 0; x < 1280; ++x) std::fwrite(&px[(size_t(y) * 1280 + x) * 4], 1, 3, o); std::fclose(o); }
+    int width = 1280, height = 720;
+#ifdef NIER_RENDER_VULKAN
+    nxgl::PresentSize(width, height);
+#else
+    eglQuerySurface(g_eglDisplay, g_eglSurface, EGL_WIDTH, &width);
+    eglQuerySurface(g_eglDisplay, g_eglSurface, EGL_HEIGHT, &height);
+#endif
+    std::vector<uint8_t> px(size_t(width) * height * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    if (FILE* o = std::fopen(ppm, "wb")) {
+      std::fprintf(o, "P6\n%d %d\n255\n", width, height);
+      for (int y = height - 1; y >= 0; --y)
+        for (int x = 0; x < width; ++x) std::fwrite(&px[(size_t(y) * width + x) * 4], 1, 3, o);
+      std::fclose(o);
+    }
     InvalidateGl();
   }
   for (int mode : modes) {

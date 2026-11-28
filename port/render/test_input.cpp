@@ -15,7 +15,7 @@
 
 namespace nier::render {
 namespace {
-struct Press { uint64_t frame; int button; uint32_t hold; bool seconds = false; bool down = false, done = false; uint64_t downFrame = 0; };
+struct Press { uint64_t frame; int button; uint32_t hold; bool seconds = false; bool down = false, done = false; uint64_t downFrame = 0; int axis = -1; Sint16 value = 0; };
 std::chrono::steady_clock::time_point g_start;
 bool g_started = false;
 std::vector<Press> g_script;
@@ -47,7 +47,23 @@ void Parse() {
     if (std::sscanf(item.c_str(), "%llus:%15[a-z]:%u", &frame, name, &hold) >= 2) seconds = true;
     else if (std::sscanf(item.c_str(), "%llu:%15[a-z]:%u", &frame, name, &hold) < 2) continue;
     int b = Button(name);
-    if (b >= 0) g_script.push_back({frame, b, hold ? hold : 6, seconds});
+    Press movement{frame, b, hold ? hold : 6, seconds};
+    if (b < 0) {
+      static constexpr struct { const char* name; SDL_GamepadAxis axis; Sint16 value; } sticks[] = {
+        {"lookright", SDL_GAMEPAD_AXIS_RIGHTX, 24000}, {"lookleft", SDL_GAMEPAD_AXIS_RIGHTX, -24000},
+        {"walkup", SDL_GAMEPAD_AXIS_LEFTY, -30000}, {"walkdown", SDL_GAMEPAD_AXIS_LEFTY, 30000},
+        {"walkleft", SDL_GAMEPAD_AXIS_LEFTX, -30000}, {"walkright", SDL_GAMEPAD_AXIS_LEFTX, 30000}
+      };
+      for (const auto& stick : sticks) {
+        if (std::strcmp(name, stick.name) == 0) {
+          movement.axis = stick.axis;
+          movement.value = stick.value;
+          break;
+        }
+      }
+      if (movement.axis < 0) continue;
+    }
+    g_script.push_back(movement);
   }
   if (g_script.empty()) return;
   SDL_VirtualJoystickDesc desc{};
@@ -75,10 +91,16 @@ void DriveTestInput(uint64_t frame) {
   for (auto& p : g_script) {
     if (p.done) continue;
     if (!p.down && (p.seconds ? elapsed >= p.frame : frame >= p.frame)) {
-      SDL_SetJoystickVirtualButton(g_pad, p.button, true); p.down = true; p.downFrame = frame;
-      std::fprintf(stderr, "[nier-input] quadro %llu (%llus): botão %d pressionado\n", (unsigned long long)frame, (unsigned long long)elapsed, p.button);
+      if (p.axis >= 0) SDL_SetJoystickVirtualAxis(g_pad, p.axis, p.value);
+      else SDL_SetJoystickVirtualButton(g_pad, p.button, true);
+      p.down = true; p.downFrame = frame;
+      if (p.axis >= 0) std::fprintf(stderr, "[nier-input] quadro %llu (%llus): eixo %d = %d\n",
+                                   (unsigned long long)frame, (unsigned long long)elapsed, p.axis, int(p.value));
+      else std::fprintf(stderr, "[nier-input] quadro %llu (%llus): botão %d pressionado\n", (unsigned long long)frame, (unsigned long long)elapsed, p.button);
     } else if (p.down && frame >= p.downFrame + p.hold) {
-      SDL_SetJoystickVirtualButton(g_pad, p.button, false); p.done = true;
+      if (p.axis >= 0) SDL_SetJoystickVirtualAxis(g_pad, p.axis, 0);
+      else SDL_SetJoystickVirtualButton(g_pad, p.button, false);
+      p.done = true;
     }
   }
 }

@@ -36,6 +36,8 @@ const Config& Settings();
 enum class Primitive : uint32_t { PointList = 1, LineList = 2, LineStrip = 3, TriangleList = 4, TriangleFan = 5, TriangleStrip = 6, QuadList = 13 };
 
 // Chamados pelos ganchos do D3D (thread do jogo). `device` é o endereço virtual do device.
+void LoadMaterialConstants(uint32_t device, uint32_t stage, uint32_t first, uint32_t count, uint32_t object, uint32_t element);
+void EndMaterialPass(uint32_t device);
 void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32_t startIndex, uint32_t count, bool indexed);
 void RecordDrawUP(uint32_t device, uint32_t primitive, uint32_t vertexCount, const uint8_t* data, uint32_t stride);
 // BeginVertices (0x82571070): o D3D devolve o espaço onde o jogo escreve os vértices DEPOIS do retorno.

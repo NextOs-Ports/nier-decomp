@@ -1,0 +1,71 @@
+{
+ "tool": "tools/verify/verify_main.cpp",
+ "executable_sha256": "f375d506413f52bd12fc9fd34df03250bbc4f3e7f98730332179f88777ea653b",
+ "method": "Mesmo estado inicial aleatório para a função traduzida (oráculo) e a reconstruída; compara r1-r3, r13-r31, f1, f14-f31, memória tocada da imagem, dados de teste, área do r13 e pilha acima do r1. Aprovação exige zero divergência e ao menos metade das tentativas sem falha de acesso, e tempo da reconstruída <= tempo da tradução (mínimo de repetições por entrada, somado nas entradas válidas, só a chamada da função).",
+ "results": [
+  {
+   "name": "sub_82101328",
+   "address": "0x82101328",
+   "size": 208,
+   "source": "src/decomp/game/transform_product.cpp",
+   "trials": 2000,
+   "equal": 2000,
+   "both_faulted": 0,
+   "pass": true,
+   "error": "",
+   "time_inputs": 64,
+   "orig_ns": 9.2,
+   "decomp_ns": 7.4,
+   "time_ratio": 0.801,
+   "time_pass": true
+  },
+  {
+   "name": "sub_823D2B28",
+   "address": "0x823D2B28",
+   "size": 128,
+   "source": "src/decomp/game/string_table.cpp",
+   "trials": 2000,
+   "equal": 2000,
+   "both_faulted": 0,
+   "pass": true,
+   "error": "",
+   "time_inputs": 64,
+   "orig_ns": 196.0,
+   "decomp_ns": 33.5,
+   "time_ratio": 0.171,
+   "time_pass": true
+  },
+  {
+   "name": "sub_823D5770",
+   "address": "0x823D5770",
+   "size": 72,
+   "source": "src/decomp/game/string_table.cpp",
+   "trials": 2000,
+   "equal": 2000,
+   "both_faulted": 0,
+   "pass": true,
+   "error": "",
+   "time_inputs": 64,
+   "orig_ns": 29.3,
+   "decomp_ns": 10.9,
+   "time_ratio": 0.372,
+   "time_pass": true
+  },
+  {
+   "name": "sub_824F3F30",
+   "address": "0x824F3F30",
+   "size": 168,
+   "source": "src/decomp/xdk/audio_mix.cpp",
+   "trials": 2000,
+   "equal": 2000,
+   "both_faulted": 0,
+   "pass": true,
+   "error": "",
+   "time_inputs": 64,
+   "orig_ns": 303.0,
+   "decomp_ns": 312.4,
+   "time_ratio": 1.031,
+   "time_pass": true
+  }
+ ]
+}

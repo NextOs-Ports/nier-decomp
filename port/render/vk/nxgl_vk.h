@@ -9,6 +9,8 @@
 // limpar no início = loadOp CLEAR; profundidade descartada = storeOp DONT_CARE). Pipelines por estado em cache;
 // uniformes num anel por quadro com deslocamento dinâmico; texturas com upload antes do quadro quando possível.
 #pragma once
+#include <vector>
+namespace nier::xenos { struct MipPixels; }
 
 #define GL_GLES_PROTOTYPES 0
 #include <GLES2/gl2.h>
@@ -131,6 +133,7 @@ void SetCoverageTag(int tag);
 int64_t Coverage(int tag);
 // Cópia da textura com a gama do Xenos já decodificada nos canais de `mask` (bit 0 = R ... 3 = A), feita na GPU e
 // guardada até a origem mudar. 0 = não disponível (o renderer mantém a gama no shader).
+bool UploadLinearRgb(GLuint texture, unsigned width, unsigned height, std::vector<uint8_t>& rgba, bool mips, const std::vector<nier::xenos::MipPixels>& authored);
 GLuint GammaTexture(GLuint texture, uint32_t mask);  // quadro padrão (o renderer apresenta nele): 640x360 na Mali, 1280x720 no PC
 // glReadPixels sem esperar a GPU: copia (RGBA8) do FBO ligado e chama `done` na thread de render quando o quadro dessa
 // cópia terminar na GPU (1-2 quadros depois). Para leituras que toleram atraso (exposição automática).

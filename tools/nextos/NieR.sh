@@ -11,7 +11,7 @@ esac
 export LD_LIBRARY_PATH="$dir:/usr/lib/nextos-vulkan-s4"
 export VK_DRIVER_FILES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json
 export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
-export NIER_SHADOW=1
+export NIER_SHADOW=1 NIER_SHADOW_MASK_SCALE=0.75
 export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$dir/shaders" NXGL_PIPELINE_CACHE="$dir/cache/pipelines.bin"
 unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE SDL_VIDEODRIVER NIER_INPUT_SCRIPT
 # o ES exporta SDL_VIDEO_DRIVER=mali (o SDL3 estático do jogo não tem): sem janela SDL, a imagem vai pela ponte do nxgl

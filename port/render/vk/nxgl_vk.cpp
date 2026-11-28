@@ -1,3 +1,5 @@
+#include "../xenos_gamma_image.h"
+#include "../xenos_texture.h"
 // nxgl: GLES2 (subconjunto do renderizador do NieR) sobre Vulkan. Ver nxgl_vk.h.
 #include "nxgl_vk.h"
 
@@ -379,6 +381,7 @@ void DestroyTexImage(GTex& t) {
 
 uint32_t BytesPerTexel(VkFormat f) {
   switch (f) {
+    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: return 8;
     case VK_FORMAT_R8_UNORM: return 1;
     case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_R16_UNORM: return 2;
     default: return 4;
@@ -1665,6 +1668,47 @@ namespace nxgl {
 void SetCoverageTag(int tag) { g_covTag = int16_t(tag >= 0 && tag < 16 ? tag : -1); }
 int64_t Coverage(int tag) { return tag >= 0 && tag < 16 ? g_coverage[tag] : -1; }
 void SetSwapInterval(int vblanks) { nxgl::display::SetInterval(vblanks); }
+bool UploadLinearRgb(GLuint texture, unsigned width, unsigned height, std::vector<uint8_t>& rgba, bool mips, const std::vector<nier::xenos::MipPixels>& authored) {
+  if (!V.ready || rgba.size() != size_t(width) * height * 4) return false;
+  auto supported = [](VkFormat fmt) {
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(V.phys, fmt, &props);
+    const auto needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    return (props.optimalTilingFeatures & needed) == needed;
+  };
+  static const bool has10 = supported(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+  static const bool has16 = supported(VK_FORMAT_R16G16B16A16_UNORM);
+  const bool packed = has10 && nier::render::gamma_image::Opaque(rgba) &&
+      std::all_of(authored.begin(), authored.end(), [](const auto& level) { return nier::render::gamma_image::Opaque(level.rgba); });
+  if (!packed && !has16) return false;
+  GTex& t = g_texs.at(texture);
+  const VkFormat fmt = packed ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R16G16B16A16_UNORM;
+  unsigned levels = 1;
+  if (!authored.empty()) levels += unsigned(authored.size());
+  else if (mips) for (unsigned n = std::max(width, height); n > 1; n >>= 1) ++levels;
+  if (t.img && (t.fmt != fmt || t.w != width || t.h != height || t.levels != levels)) {
+    if (TexInOpenPass(texture)) FlushPass();
+    DestroyTexImage(t);
+  }
+  t.fmt = fmt; t.w = width; t.h = height; t.wantMips = false;
+  t.swz = {VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY};
+  if (!t.img) { t.pending.resize(levels); t.pendingDims.resize(levels); }
+  std::vector<uint8_t> updated;
+  for (unsigned l = 0; l < levels; ++l) {
+    auto& bytes = t.img ? updated : t.pending[l];
+    const auto& input = (l && !authored.empty()) ? authored[l-1].rgba : rgba;
+    nier::render::gamma_image::Encode(input.data(), size_t(width) * height, packed, bytes);
+    if (t.img) UploadLevel(t, texture, l, 0, 0, width, height, bytes);
+    else t.pendingDims[l] = {width, height};
+    if (l + 1 < levels) {
+      if (authored.empty()) nier::render::gamma_image::Downsample(rgba.data(), width, height);
+      width = std::max(1u, width/2); height = std::max(1u, height/2);
+    }
+  }
+  return true;
+}
+
 GLuint GammaTexture(GLuint src, uint32_t mask) {
   static const bool off = Env("NXGL_GAMMA_SHADER");  // A/B: gama no shader, como no GLES2
   if (off || !mask || !V.ready || !gamma::Init()) return 0;
@@ -2002,7 +2046,10 @@ void nxglLinkProgram(GLuint program) {
       if (FILE* f = std::fopen(n, "rb")) {
         std::string t; char buf[4096]; size_t r; while ((r = std::fread(buf, 1, sizeof buf, f)) > 0) t.append(buf, r); std::fclose(f);
         size_t m = c.source.find("void main()");
-        if (m != std::string::npos) { c.source = c.source.substr(0, m) + t; std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n); }
+        if (m != std::string::npos) {
+          c.source = c.source.substr(0, m) + t;
+          std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n);
+        }
       }
     }
   }

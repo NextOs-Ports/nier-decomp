@@ -2,6 +2,9 @@
 
 ## 2026-11-28
 
+- Vila em cores com terreno, pedras, ponte e caixa de correio visíveis. Corrigidos os predicados do filtro HSV, as constantes de material da GPU, a declaração de vértices e a profundidade no passe de água.
+- No Aquário Vulkan, as texturas compatíveis usam os mipmaps do jogo e uma representação mais compacta para a cor. A busca de nomes, a busca de material, a mistura de áudio e o produto de matrizes têm reconstruções nativas verificadas.
+
 - Aquário Vulkan libera texturas, cópias de gama e índices do cenário anterior. A entrada na vila passou da cutscene ao diálogo e ao menu do personagem.
 - O port aplica as limpezas de cor e profundidade na ordem do jogo, incluindo a leitura de um mapa de sombra antes do primeiro desenho. O lançador do Aquário usa as sombras do jogo.
 - A apresentação interpreta o estado 94 do XDK. O diálogo de Yonah passou de 15,0 a 16,9 quadros/s na comparação da bancada. A medição detalhada de CPU por desenho continua disponível no laboratório.

@@ -24,8 +24,8 @@ using namespace nier::d3d;
 
 std::mutex g_mutex;
 std::unordered_map<uint64_t, std::unique_ptr<GuestShader>> g_byKey;
-struct FastKey { uint32_t object, decl, ucode; uint64_t strides, tag; bool operator==(const FastKey&) const = default; };
-struct FastHash { size_t operator()(const FastKey& k) const { return std::hash<uint64_t>()(uint64_t(k.object) << 32 ^ k.decl ^ k.strides * 31 ^ k.tag * 131 ^ k.ucode); } };
+struct FastKey { uint32_t object, decl, ucode; uint64_t strides, upperStrides, tag; bool operator==(const FastKey&) const = default; };
+struct FastHash { size_t operator()(const FastKey& k) const { return std::hash<uint64_t>()(uint64_t(k.object) << 32 ^ k.decl ^ k.strides * 31 ^ k.upperStrides * 127 ^ k.tag * 131 ^ k.ucode); } };
 std::unordered_map<FastKey, const GuestShader*, FastHash> g_fast;
 std::string g_dumpDir;
 
@@ -35,34 +35,61 @@ uint32_t R32(VirtualReader read, uint32_t address) {
 }
 
 // Liga os vfetch do VS à declaração atual. Cabeçalho do shader: seção+0x1C = nº de vfetch; a partir de
-// seção+0x28 uma palavra por vfetch (bits 0-11 instrução, 12-15 uso, 16-19 índice do uso). Declaração:
+// depois do prefixo da seção, uma palavra por vfetch (bits 0-11 instrução, 12-15 uso, 16-19 índice do uso). Declaração:
 // +0x18 nº de elementos; elemento k em +0x34+12k = {stream<<16|offset, tipo, _, uso(+9), índice(+10)}.
 // Tipo: bits 0-5 formato Xenos, 8 com sinal, 9 inteiro, 10-21 swizzle de destino. (Layout do XDK conferido
 // no DMC3; no 9328 o shader segue o mesmo cabeçalho, ver docs/D3D_MAP.md.)
-void BindVertexFetches(VirtualReader read, uint32_t decl, uint32_t section, const uint8_t* strides, std::vector<uint32_t>& words) {
+void BindVertexFetches(VirtualReader read, uint32_t program, uint32_t decl, uint32_t section, const uint8_t* strides, std::vector<uint32_t>& words) {
   if (!decl) return;
-  uint32_t elements = std::min(R32(read, decl + 0x18), 16u);
-  uint32_t fetches = std::min(R32(read, section + 0x1C), 16u);
+  const uint64_t header = uint64_t(program) + kVsHeader;
+  const uint64_t end = header + R32(read, uint32_t(header) + 4);
+  if (end > (1ull<<32) || section < header || uint64_t(section) + 36 > end) return;
+  uint32_t elements = std::min(R32(read, decl + 0x18), 32u);
+  uint32_t fetches = std::min(R32(read, section + 0x1C), 32u);
+  // The 9328 patch table follows a variable-length prefix (sub_82578568).
+  const uint32_t prefix = R32(read, section + 0x18);
+  const uint64_t firstPatch = uint64_t(section) + (9ull + prefix) * 4;
+  if (firstPatch + uint64_t(fetches) * 4 > end) return;
+  const uint32_t patches = uint32_t(firstPatch);
   for (uint32_t i = 0; i < fetches; ++i) {
-    uint32_t entry = R32(read, section + 0x28 + 4 * i);
+    uint32_t entry = R32(read, patches + 4 * i);
     uint32_t slot = entry & 0xFFF, usage = (entry >> 12) & 0xF, usageIndex = (entry >> 16) & 0xF;
-    if (3 * slot + 2 >= words.size() || ((words[3 * slot + 1] >> 16) & 0x3F) != 0) continue;
+    if (3 * slot + 2 >= words.size()) continue;
+    const uint8_t* original = read(program + 0x44 + i*12, 12);
+    if (!original || (BE32(original) & 31) != 0) continue;
+    // Start from the instruction template, as the XDK does for every new declaration.
+    // Its physical copy may already contain a format/stride from a prior binding.
+    uint32_t& w0 = words[3 * slot];
+    uint32_t& w1 = words[3 * slot + 1];
+    uint32_t& w2 = words[3 * slot + 2];
+    w0 = BE32(original);
+    w1 = BE32(original + 4);
+    w2 = BE32(original + 8);
     uint32_t element = 0;
     for (uint32_t k = 0; k < elements && !element; ++k) {
       const uint8_t* e = read(decl + 0x34 + 12 * k, 12);
       if (e && e[9] == usage && e[10] == usageIndex) element = decl + 0x34 + 12 * k;
     }
-    if (!element) continue;
+    if (!element) {
+      // A missing semantic supplies (0,0,0,1). Selectors 4/5 are constants,
+      // and selector 7 preserves the destination component.
+      constexpr unsigned missing[8] = {4,4,4,5,4,5,4,7};
+      uint32_t swizzle = 0;
+      for (unsigned c = 0; c < 4; ++c)
+        swizzle |= missing[(w1 >> (3*c)) & 7] << (3*c);
+      w0 = (w0 & ~0x3ff00000u) | 0x05f00000u;
+      w1 = (w1 & 0xbfc6c000u) | 0x60000u | swizzle;
+      w2 = (w2 & 0x80000000u) | strides[0];
+      continue;
+    }
     uint32_t head = R32(read, element), type = R32(read, element + 4);
     uint32_t stream = head >> 16, offset = head & 0xFFFF;
     uint32_t stride = stream < 16 ? strides[stream] : 0;  // em palavras
+    if (stream >= 16) continue;
     uint32_t fetchSlot = 95 - stream;
-    uint32_t& w0 = words[3 * slot];
-    uint32_t& w1 = words[3 * slot + 1];
-    uint32_t& w2 = words[3 * slot + 2];
     uint32_t typeSwizzle = (type >> 10) & 0xFFF, format = type & 0x3F;
     // formatos de 16 bits chegam com as metades trocadas (buffers 8in32): x<->y, z<->w
-    if (format == 25 || format == 26 || format == 31 || format == 32) {
+    if ((type & 0xc0) == 0x40) {
       uint32_t swapped = 0;
       for (int c = 0; c < 4; ++c) { uint32_t sel = (typeSwizzle >> (3 * c)) & 7; if (sel < 4) sel ^= 1; swapped |= sel << (3 * c); }
       typeSwizzle = swapped;
@@ -154,17 +181,20 @@ const GuestShader* Load(uint32_t device, VirtualReader read, bool pixel) {
   const uint8_t* code = read(ucode, offset + size);
   if (!code) return nullptr;
   uint32_t decl = pixel ? 0 : BE32(dev + kVertexDeclaration);
-  uint64_t strides = 0;
-  if (!pixel) std::memcpy(&strides, dev + kStreamStride0, 8);
+  uint64_t strides = 0, upperStrides = 0;
+  if (!pixel) {
+    std::memcpy(&strides, dev + kStreamStride0, 8);
+    std::memcpy(&upperStrides, dev + kStreamStride0 + 8, 8);
+  }
   uint64_t tag = 0;
   std::memcpy(&tag, code + offset, 8);
-  FastKey fk{object, decl, ucode, strides, tag};
+  FastKey fk{object, decl, ucode, strides, upperStrides, tag};
   std::lock_guard lock(g_mutex);
   if (auto it = g_fast.find(fk); it != g_fast.end()) return it->second;
 
   std::vector<uint32_t> words(size / 4);
   for (size_t i = 0; i < words.size(); ++i) words[i] = BE32(code + offset + 4 * i);
-  if (!pixel) BindVertexFetches(read, decl, section, dev + kStreamStride0, words);
+  if (!pixel) BindVertexFetches(read, object, decl, section, dev + kStreamStride0, words);
   uint64_t key = pixel ? 0x9E3779B97F4A7C15ull : 1469598103934665603ull;
   for (uint32_t w : words) key = (key ^ w) * 1099511628211ull;
   for (uint32_t i = 0; i < offset / 4; ++i) key = (key ^ BE32(code + 4 * i)) * 1099511628211ull;  // literais

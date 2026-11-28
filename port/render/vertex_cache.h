@@ -124,11 +124,18 @@ inline uint64_t Sample(const uint8_t* p, uint32_t stride, uint32_t count, uint32
   uint64_t h = 0xcbf29ce484222325ull;
   const uint32_t n = std::min(16u, count);
   for (uint32_t i = 0; i < n; ++i) {
-    size_t row = n > 1 ? uint64_t(i) * (count - 1) / (n - 1) : 0;
+    size_t row = count <= 16 ? i : uint64_t(i) * (count - 1) / 15;
     const uint8_t* at = p + row * stride;
-    for (uint32_t j = 0; j < element; j += 4) {
-      uint32_t word = 0; std::memcpy(&word, at + j, std::min(4u, element - j));
+    uint32_t j = 0;
+    for (; j + 4 <= element; j += 4) {
+      uint32_t word;
+      std::memcpy(&word, at + j, 4);
       h = (h ^ word) * 0x100000001b3ull;
+    }
+    if (j < element) {
+      uint32_t tail = 0;
+      std::memcpy(&tail, at + j, element - j);
+      h = (h ^ tail) * 0x100000001b3ull;
     }
   }
   return h;

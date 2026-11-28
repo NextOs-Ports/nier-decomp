@@ -10,6 +10,7 @@
     {"id": "gameplay", "label": "Movimento, câmera e combate", "status": "pending", "evidence": null},
     {"id": "functionality", "label": "Áudio, controles, transições e saves", "status": "pending", "evidence": null},
     {"id": "vila-vulkan", "label": "Aquário Vulkan, entrada na vila e controle após o diálogo", "status": "done", "evidence": "evidence/vila-vulkan-20261128.md"},
+    {"id": "vila-cor", "label": "Cores, materiais e movimento na vila em Vulkan", "status": "done", "evidence": "evidence/vila-cor-fps-20261128.md"},
     {"id": "performance", "label": "FPS e velocidade medidos no aparelho", "status": "pending", "evidence": null}
   ]
 }

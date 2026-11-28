@@ -4,8 +4,39 @@
 #define NIER_RENDERER_TEST_SOURCE "../render/renderer.cpp"
 #endif
 #include NIER_RENDERER_TEST_SOURCE
+namespace {
+bool TestMaterialLoads() {
+  using namespace nier::render;
+  using namespace nier::d3d;
+  static std::array<uint8_t, 256> memory{};
+  auto original = g_mem;
+  g_mem.virtualRead = [](uint32_t a,uint32_t n) -> const uint8_t* {
+    return uint64_t(a)+n <= memory.size() ? memory.data()+a : nullptr;
+  };
+  memory[4+24+3] = 64;
+  for (unsigned i=0; i<64; ++i) memory[64+i]=uint8_t(i+1);
+  std::array<uint8_t,kStateSize> state{};
+  LoadMaterialConstants(1,0,237,2,4,0);
+  LoadMaterialConstants(1,0,238,1,4,2);
+  LoadMaterialConstants(2,1,255,2,4,3);
+  // A queued draw owns the observed bytes after an upload.
+  memory[64]=255;
+  ApplyMaterialConstants(1,state.data());
+  auto index = [](uint32_t reg){ return kVertexConstants-kStateBegin+reg*16; };
+  bool ok = state[index(237)]==1 && state[index(238)]==33 && state[index(511)]==0;
+  EndMaterialPass(1);
+  state.fill(0);
+  ApplyMaterialConstants(1,state.data());
+  ApplyMaterialConstants(2,state.data());
+  ok = ok && state[index(237)]==0 && state[index(511)]==49 && state[index(511)+15]==64;
+  EndMaterialPass(2);
+  g_mem=original;
+  return ok;
+}
+}
 int main() {
   using namespace nier::render;
+  if(!TestMaterialLoads())return 15;
   if(!CreatePbuffer() || !eglMakeCurrent(g_eglDisplay,g_eglSurface,g_eglSurface,g_eglContext))return 1;
   CreateBlit();
   GLint linked=0;glGetProgramiv(g_blitProgram,GL_LINK_STATUS,&linked);if(!linked)return 4;
@@ -104,6 +135,18 @@ int main() {
   uint8_t inside[4]{};
   glReadPixels(6, shadow.h - 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, inside);
   if (!matches(1, 255, 0) || inside[0] != 255 || inside[1] != 255 || inside[2] != 255) return 14;
+  // A resolved color image may move, but a color-only clear must not
+  // exchange the depth surface underneath the next translucent pass.
+  Cmd colorRead = cmd;
+  colorRead.flags = 0;
+  Cmd colorClear{Kind::Resolve};
+  colorClear.flags = 0x100;
+  frame.cmds = {colorRead, cmd, colorClear};
+  PlanDirectPasses(frame);
+  if (g_resolveKeep[0] != 2) return 16;
+  frame.cmds[2].hasRect = true;
+  PlanDirectPasses(frame);
+  if (g_resolveKeep[0] != 1) return 17;
   GLenum error=glGetError();
   eglMakeCurrent(g_eglDisplay,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
   eglDestroyContext(g_eglDisplay,g_eglContext);eglDestroySurface(g_eglDisplay,g_eglSurface);eglTerminate(g_eglDisplay);

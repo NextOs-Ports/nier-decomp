@@ -1,5 +1,11 @@
 # Continuação do NieR de Xbox 360
 
+## Vila em cores e slot de gameplay em 28/11/2026
+
+A versão desta rodada carrega o save da vila, apresenta as texturas de terreno e mantém o controle durante caminhada, salto e ataque. A prova reúne as correções do tradutor, os estados de material e as medições do mesmo ponto. O acervo guarda as imagens comparáveis e o save privado. [Prova da vila em cores](../evidence/vila-cor-fps-20261128.md)
+
+A comparação da versão instalada na caixa de correio mede mediana de 14,65 FPS na vila, contra 13,7 na build anterior. Para continuar a otimização, use a cena salva e compare tempo de gameplay com o replay isolado. A imagem comparativa está no acervo indicado na prova de cor.
+
 ## Aquário Vulkan em 28/11/2026
 
 A transição do prólogo para a vila chegou à casa de Yonah e ao controle do personagem. A reprodução encurtou o combate em dados de laboratório e usou um perfil separado. A versão mantém as sombras do jogo, consome a limpeza de profundidade antes de ler o mapa e decodifica a cadência de apresentação do XDK. As medições, os limites e os identificadores da build estão em [prova da vila](../evidence/vila-vulkan-20261128.md).

@@ -25,6 +25,7 @@ struct TextureFetch {
   uint32_t base = 0, mipBase = 0, format = 0, endian = 0, width = 0, height = 0, pitch = 0;
   uint32_t clampX = 0, clampY = 0, dimension = 0;
   uint32_t swizzle = 0x688;  // palavra 3 bits 1-12: 3 bits por saída (x,y,z,w); 0-3 = componente, 4 = 0, 5 = 1
+  uint8_t filter = 0, minMip = 0, maxMip = 0;
   bool tiled = false, packedMips = false;
 };
 
@@ -43,6 +44,10 @@ inline TextureFetch DecodeFetch(const uint8_t* f) {
   t.height = ((w2 >> 13) & 0x1FFF) + 1;
   t.dimension = (w5 >> 9) & 3;
   t.swizzle = (w3 >> 1) & 0xFFF;
+  t.filter = uint8_t((w3 >> 19) & 63);
+  uint32_t w4 = BE32(f + 16);
+  t.minMip = uint8_t((w4 >> 2) & 15);
+  t.maxMip = uint8_t((w4 >> 6) & 15);
   t.packedMips = (w5 >> 11) & 1;
   t.mipBase = w5 & 0xFFFFF000;
   return t;
@@ -156,12 +161,11 @@ inline void PackedBaseOffset(const TextureFetch& t, uint32_t& x, uint32_t& y) {
 using Reader = const uint8_t* (*)(uint32_t address, uint32_t size);
 
 // Decodifica o nível 0 para RGBA8 (width*height*4 bytes em `out`). Devolve false se não suportado.
-inline bool DecodeLevel0(Reader read, const TextureFetch& t, std::vector<uint8_t>& out) {
+inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint32_t oy, std::vector<uint8_t>& out) {
   if (!Supported(t.format) || t.dimension != 1 /* 2D */) return false;
   const bool block = Block(t.format);
   const uint32_t bpe = BytesPerElement(t.format);
   const uint32_t bw = block ? (t.width + 3) / 4 : t.width, bh = block ? (t.height + 3) / 4 : t.height;
-  uint32_t ox, oy; PackedBaseOffset(t, ox, oy);
   const uint32_t pitchE = std::max((block ? t.pitch / 4 : t.pitch), bw);
   const uint32_t alignedW = (pitchE + 31) & ~31u, alignedH = (bh + 31) & ~31u;
   const uint32_t span = t.tiled ? std::max(4096u, alignedW * alignedH * bpe) : alignedW * alignedH * bpe;
@@ -238,6 +242,53 @@ inline bool DecodeLevel0(Reader read, const TextureFetch& t, std::vector<uint8_t
     }
   }
   return true;
+}
+
+inline bool DecodeLevel0(Reader read, const TextureFetch& t, std::vector<uint8_t>& out) {
+  uint32_t x, y;
+  PackedBaseOffset(t, x, y);
+  return DecodeLevelAt(read, t, x, y, out);
+}
+
+struct MipRegion {
+  TextureFetch fetch;
+  uint32_t x, y, bytes;
+};
+struct MipPixels {
+  uint32_t width, height;
+  std::vector<uint8_t> rgba;
+};
+
+// Square, tiled BC textures in the village carry their own mip chain.
+// Offsets are relative to the separate mip allocation, not the base level.
+// The last 16, 8, 4, 2 and 1 texels share one tile when packed (Xenos).
+inline unsigned SquareBcMips(const TextureFetch& t, MipRegion (&levels)[13]) {
+  if (!t.mipBase || !t.maxMip || t.minMip || !t.tiled || t.dimension != 1 ||
+      t.width != t.height || (t.width & (t.width - 1)) || t.width < 32 ||
+      (t.format != kDXT1 && t.format != kDXT3 && t.format != kDXT5)) return 0;
+  uint64_t address = t.mipBase;
+  unsigned packedIndex = 0;
+  unsigned n = 0;
+  for (unsigned side = t.width / 2; side && n < t.maxMip && n < 13; side >>= 1) {
+    const unsigned blocks = (side+3)/4;
+    const unsigned stride = (blocks+31) & ~31u;
+    const unsigned bytes = stride * stride * BytesPerElement(t.format);
+    if (address + bytes > (1ull << 32)) return 0;
+    auto& region = levels[n++];
+    region = {t, 0, 0, bytes};
+    region.fetch.base = uint32_t(address);
+    region.fetch.width = region.fetch.height = side;
+    region.fetch.pitch = stride * 4;
+    region.fetch.packedMips = false;
+    if (t.packedMips && side <= 16) {
+      if (packedIndex < 3) region.x = (16u >> packedIndex) / 4;
+      else region.y = (16u >> (packedIndex - 2)) / 4;
+      ++packedIndex;
+    } else {
+      address += (bytes + 4095u) & ~4095u;
+    }
+  }
+  return n;
 }
 
 // Caminho rápido para k8 (planos de vídeo): destila direto para LUMINANCE_ALPHA (L = A = valor).

@@ -23,6 +23,8 @@ REX_EXTERN(__imp__sub_82571070);  // DrawVerticesUP
 REX_EXTERN(__imp__sub_82585888);  // Resolve
 REX_EXTERN(__imp__sub_8257AB38);  // Swap
 REX_EXTERN(__imp__sub_8256BB90);  // SetRenderState(94) = intervalo de apresentação
+REX_EXTERN(__imp__sub_8260C7D0);
+REX_EXTERN(__imp__sub_825FA538);
 REX_EXTERN(__imp__sub_82587940);  // ClearF(dev, flags, rect*, cor RGBA*, Z=f1, stencil)
 
 // Backend nativo opcional: o hook mantém captura/estado; OFF usa a tradução.
@@ -123,4 +125,17 @@ REX_HOOK_RAW(sub_8257AB38) {
 REX_HOOK_RAW(sub_8256BB90) {
   nier::render::RecordPresentInterval(ctx.r4.u32);
   NIER_FORWARD_GUEST(sub_8256BB90);
+}
+
+
+// The effect loader queues a LOAD_ALU_CONSTANT packet. The original still
+// owns the command ring and resource fences. Mirror its inputs for native draws.
+REX_HOOK_RAW(sub_8260C7D0) {
+  if (Ready()) nier::render::LoadMaterialConstants(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32,
+                                                    ctx.r6.u32, ctx.r7.u32, ctx.r8.u32);
+  __imp__sub_8260C7D0(ctx, base);
+}
+REX_HOOK_RAW(sub_825FA538) {
+  if (Ready()) nier::render::EndMaterialPass(ctx.r4.u32);
+  __imp__sub_825FA538(ctx, base);
 }
