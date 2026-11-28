@@ -2141,32 +2141,42 @@ void ReadbackSmallResolve(const Cmd& c, uint64_t srcKey, const xenos::TextureFet
   struct { int w, h; } dimsT{std::max(1, int(t.width * Scale())), std::max(1, int(t.height * Scale()))};
   auto* tg = &dimsT;
   if (!holder->fbo || rx + tg->w > holder->w || ry + tg->h > holder->h) return;
-  thread_local std::vector<uint8_t> px; px.resize(size_t(tg->w) * tg->h * 4);
-  BindFbo(holder->fbo);
-  glReadPixels(rx, ry, tg->w, tg->h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());  // LEVE_OK: readback da luminância (exposição), ≤16 texels por Resolve
   const uint32_t alignedW = (t.width + 31) & ~31u, alignedH = (t.height + 31) & ~31u;
   const uint32_t span = std::max(4096u, alignedW * alignedH * 4);
   // endereço do fetch está na faixa virtual 0xE0000000+ (o ponteiro do Lock da CPU é o mesmo, FEC21000): o físico
   // tem +0x1000 nessa faixa (PhysicalOf, mesma regra dos index buffers). Sem isso a CPU lia 4 KB adiante (zeros).
   uint8_t* dst = const_cast<uint8_t*>(Physical(addr, span));  // Physical já aplica PhysicalOf (25d293b do X1)
   if (!dst) return;
-  for (uint32_t y = 0; y < t.height; ++y) {
-    int32_t rowBase = xenos::TiledOuter(int32_t(y), int32_t(alignedW), 2);
-    for (uint32_t x = 0; x < t.width; ++x) {
-      uint32_t off = uint32_t(xenos::TiledInner(int32_t(x), int32_t(y), 2, rowBase));
-      if (off + 4 > span) continue;
-      uint32_t sx = x * uint32_t(tg->w) / t.width, sy = y * uint32_t(tg->h) / t.height;
-      const uint8_t* p = &px[(size_t(sy) * tg->w + sx) * 4];
-      // A8R8G8B8 como a CPU do jogo lê (D1, 825A3668): bytes A, R, G, B
-      uint8_t e[4] = {p[3], p[0], p[1], p[2]};
-      static const char* force = std::getenv("NIER_READBACK_FORCE");  // diagnóstico: AARRGGBB fixo
-      if (force) { uint32_t v = uint32_t(std::strtoul(force, nullptr, 16)); e[0] = uint8_t(v >> 24); e[1] = uint8_t(v >> 16); e[2] = uint8_t(v >> 8); e[3] = uint8_t(v); }
-      std::memcpy(dst + off, e, 4);
+  const uint32_t tw = t.width, th = t.height; const int gw = tg->w, gh = tg->h;
+  auto apply = [dst, span, tw, th, alignedW, gw, gh, level, addr](const uint8_t* px) {
+    for (uint32_t y = 0; y < th; ++y) {
+      int32_t rowBase = xenos::TiledOuter(int32_t(y), int32_t(alignedW), 2);
+      for (uint32_t x = 0; x < tw; ++x) {
+        uint32_t off = uint32_t(xenos::TiledInner(int32_t(x), int32_t(y), 2, rowBase));
+        if (off + 4 > span) continue;
+        uint32_t sx = x * uint32_t(gw) / tw, sy = y * uint32_t(gh) / th;
+        const uint8_t* p = &px[(size_t(sy) * gw + sx) * 4];
+        // A8R8G8B8 como a CPU do jogo lê (D1, 825A3668): bytes A, R, G, B
+        uint8_t e[4] = {p[3], p[0], p[1], p[2]};
+        static const char* force = std::getenv("NIER_READBACK_FORCE");  // diagnóstico: AARRGGBB fixo
+        if (force) { uint32_t v = uint32_t(std::strtoul(force, nullptr, 16)); e[0] = uint8_t(v >> 24); e[1] = uint8_t(v >> 16); e[2] = uint8_t(v >> 8); e[3] = uint8_t(v); }
+        std::memcpy(dst + off, e, 4);
+      }
     }
-  }
-  g_expRbLevel = level; g_expRbAddr = addr; ++g_expRbCount; { const uint8_t* p0 = &px[0]; g_expRb[0] = p0[3]; g_expRb[1] = p0[0]; g_expRb[2] = p0[1]; g_expRb[3] = p0[2]; }
-  static bool diag = std::getenv("NIER_DIAG_RESOLVE") != nullptr;
-  if (diag) { static uint64_t n = 0; if (n++ < 40 || n % 200 == 0) std::fprintf(stderr, "[nier-readback] nível %u %ux%u endereço %08X gl %dx%d texel0 RGBA %u %u %u %u\n", level, t.width, t.height, addr, tg->w, tg->h, px[0], px[1], px[2], px[3]); }
+    g_expRbLevel = level; g_expRbAddr = addr; ++g_expRbCount; { const uint8_t* p0 = &px[0]; g_expRb[0] = p0[3]; g_expRb[1] = p0[0]; g_expRb[2] = p0[1]; g_expRb[3] = p0[2]; }
+    static bool diag = std::getenv("NIER_DIAG_RESOLVE") != nullptr;
+    if (diag) { static uint64_t n = 0; if (n++ < 40 || n % 200 == 0) std::fprintf(stderr, "[nier-readback] nível %u %ux%u endereço %08X gl %dx%d texel0 RGBA %u %u %u %u\n", level, tw, th, addr, gw, gh, px[0], px[1], px[2], px[3]); }
+  };
+  BindFbo(holder->fbo);
+#ifdef NIER_RENDER_VULKAN
+  // Vulkan: sem esperar a GPU no meio do quadro; a exposição chega à memória do jogo 1-2 quadros depois (a CPU do
+  // jogo faz a média temporal da exposição, o atraso não aparece). NIER_READBACK_SYNC=1 volta ao síncrono.
+  static bool sync = std::getenv("NIER_READBACK_SYNC") != nullptr;
+  if (!sync) { nxgl::ReadPixelsAsync(rx, ry, gw, gh, apply); return; }
+#endif
+  thread_local std::vector<uint8_t> px; px.resize(size_t(gw) * gh * 4);
+  glReadPixels(rx, ry, gw, gh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());  // LEVE_OK: readback da luminância (exposição), ≤16 texels por Resolve
+  apply(px.data());
 }
 void ReplayResolve(const Frame& f, const Cmd& c, bool direct, bool keep = false) {
   const uint8_t* state = f.blob.data() + c.state;

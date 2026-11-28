@@ -17,6 +17,7 @@
 #include <EGL/egl.h>
 
 #include <cstdint>
+#include <functional>
 
 #ifndef GL_HALF_FLOAT_OES
 #define GL_HALF_FLOAT_OES 0x8D61
@@ -119,6 +120,9 @@ struct Stats {
 };
 Stats TakeStats();
 const char* DeviceName();
+// glReadPixels sem esperar a GPU: copia (RGBA8) do FBO ligado e chama `done` na thread de render quando o quadro dessa
+// cópia terminar na GPU (1-2 quadros depois). Para leituras que toleram atraso (exposição automática).
+void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done);
 }  // namespace nxgl
 
 #define glActiveTexture nxglActiveTexture

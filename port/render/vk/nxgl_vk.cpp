@@ -9,8 +9,7 @@
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
 #include <vk_mem_alloc.h>
 
-#include <glslang/Include/glslang_c_interface.h>
-#include <glslang/Public/resource_limits_c.h>
+#include <glslang/Include/glslang_c_interface.h>  // glslang 11 (SDK ReXGlue), cabeçalho em vk/third_party
 
 #include <algorithm>
 #include <array>
@@ -79,6 +78,8 @@ struct Slot {
   std::vector<std::function<void()>> deletions;
   std::vector<std::pair<VkBuffer, VmaAllocation>> overflow;
   std::unordered_map<uint64_t, VkDescriptorSet> setCache;
+  struct Readback { const uint8_t* ptr; std::function<void(const uint8_t*)> done; };
+  std::vector<Readback> readbacks;  // entregues quando a cerca do quadro passar
 };
 Slot g_slots[kSlots];
 int g_cur = 0;
@@ -615,6 +616,49 @@ VkDescriptorSetLayout TexLayout(uint64_t mask) {
 }
 
 // ------------------------------------------------------------------------------------------------ glslang
+// Limites padrão do glslang (DefaultTBuiltInResource), escritos aqui porque o glslang 11 do SDK não traz a função.
+const glslang_resource_t* DefaultResource() {
+  static glslang_resource_t r = [] {
+    glslang_resource_t x{};
+    x.max_lights = 32; x.max_clip_planes = 6; x.max_texture_units = 32; x.max_texture_coords = 32; x.max_vertex_attribs = 64;
+    x.max_vertex_uniform_components = 4096; x.max_varying_floats = 64; x.max_vertex_texture_image_units = 32;
+    x.max_combined_texture_image_units = 80; x.max_texture_image_units = 32; x.max_fragment_uniform_components = 4096;
+    x.max_draw_buffers = 32; x.max_vertex_uniform_vectors = 128; x.max_varying_vectors = 8; x.max_fragment_uniform_vectors = 16;
+    x.max_vertex_output_vectors = 16; x.max_fragment_input_vectors = 15; x.min_program_texel_offset = -8; x.max_program_texel_offset = 7;
+    x.max_clip_distances = 8; x.max_compute_work_group_count_x = 65535; x.max_compute_work_group_count_y = 65535;
+    x.max_compute_work_group_count_z = 65535; x.max_compute_work_group_size_x = 1024; x.max_compute_work_group_size_y = 1024;
+    x.max_compute_work_group_size_z = 64; x.max_compute_uniform_components = 1024; x.max_compute_texture_image_units = 16;
+    x.max_compute_image_uniforms = 8; x.max_compute_atomic_counters = 8; x.max_compute_atomic_counter_buffers = 1;
+    x.max_varying_components = 60; x.max_vertex_output_components = 64; x.max_geometry_input_components = 64;
+    x.max_geometry_output_components = 128; x.max_fragment_input_components = 128; x.max_image_units = 8;
+    x.max_combined_image_units_and_fragment_outputs = 8; x.max_combined_shader_output_resources = 8; x.max_image_samples = 0;
+    x.max_vertex_image_uniforms = 0; x.max_tess_control_image_uniforms = 0; x.max_tess_evaluation_image_uniforms = 0;
+    x.max_geometry_image_uniforms = 0; x.max_fragment_image_uniforms = 8; x.max_combined_image_uniforms = 8;
+    x.max_geometry_texture_image_units = 16; x.max_geometry_output_vertices = 256; x.max_geometry_total_output_components = 1024;
+    x.max_geometry_uniform_components = 1024; x.max_geometry_varying_components = 64; x.max_tess_control_input_components = 128;
+    x.max_tess_control_output_components = 128; x.max_tess_control_texture_image_units = 16; x.max_tess_control_uniform_components = 1024;
+    x.max_tess_control_total_output_components = 4096; x.max_tess_evaluation_input_components = 128;
+    x.max_tess_evaluation_output_components = 128; x.max_tess_evaluation_texture_image_units = 16;
+    x.max_tess_evaluation_uniform_components = 1024; x.max_tess_patch_components = 120; x.max_patch_vertices = 32;
+    x.max_tess_gen_level = 64; x.max_viewports = 16; x.max_vertex_atomic_counters = 0; x.max_tess_control_atomic_counters = 0;
+    x.max_tess_evaluation_atomic_counters = 0; x.max_geometry_atomic_counters = 0; x.max_fragment_atomic_counters = 8;
+    x.max_combined_atomic_counters = 8; x.max_atomic_counter_bindings = 1; x.max_vertex_atomic_counter_buffers = 0;
+    x.max_tess_control_atomic_counter_buffers = 0; x.max_tess_evaluation_atomic_counter_buffers = 0;
+    x.max_geometry_atomic_counter_buffers = 0; x.max_fragment_atomic_counter_buffers = 1; x.max_combined_atomic_counter_buffers = 1;
+    x.max_atomic_counter_buffer_size = 16384; x.max_transform_feedback_buffers = 4; x.max_transform_feedback_interleaved_components = 64;
+    x.max_cull_distances = 8; x.max_combined_clip_and_cull_distances = 8; x.max_samples = 4;
+    x.max_mesh_output_vertices_nv = 256; x.max_mesh_output_primitives_nv = 512; x.max_mesh_work_group_size_x_nv = 32;
+    x.max_mesh_work_group_size_y_nv = 1; x.max_mesh_work_group_size_z_nv = 1; x.max_task_work_group_size_x_nv = 32;
+    x.max_task_work_group_size_y_nv = 1; x.max_task_work_group_size_z_nv = 1; x.max_mesh_view_count_nv = 4; x.maxDualSourceDrawBuffersEXT = 1;
+    x.limits.non_inductive_for_loops = true; x.limits.while_loops = true; x.limits.do_while_loops = true;
+    x.limits.general_uniform_indexing = true; x.limits.general_attribute_matrix_vector_indexing = true;
+    x.limits.general_varying_indexing = true; x.limits.general_sampler_indexing = true; x.limits.general_variable_indexing = true;
+    x.limits.general_constant_matrix_vector_indexing = true;
+    return x;
+  }();
+  return &r;
+}
+
 bool g_glslangReady = false;
 std::string g_spirvCacheDir;
 bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log) {
@@ -637,7 +681,7 @@ bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& 
   in.target_language = GLSLANG_TARGET_SPV; in.target_language_version = GLSLANG_TARGET_SPV_1_3;
   in.code = src.c_str(); in.default_version = 310; in.default_profile = GLSLANG_ES_PROFILE;
   in.messages = glslang_messages_t(GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
-  in.resource = glslang_default_resource();
+  in.resource = DefaultResource();
   glslang_shader_t* sh = glslang_shader_create(&in);
   bool ok = glslang_shader_preprocess(sh, &in) && glslang_shader_parse(sh, &in);
   if (!ok) { log = glslang_shader_get_info_log(sh); glslang_shader_delete(sh); return false; }
@@ -645,10 +689,9 @@ bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& 
   glslang_program_add_shader(pr, sh);
   ok = glslang_program_link(pr, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT);
   if (!ok) { log = glslang_program_get_info_log(pr); glslang_program_delete(pr); glslang_shader_delete(sh); return false; }
-  glslang_spv_options_t opt{};
-  opt.disable_optimizer = false; opt.optimize_performance = true; opt.validate = false;
-  glslang_program_SPIRV_generate_with_options(pr, in.stage, &opt);
+  glslang_program_SPIRV_generate(pr, in.stage);
   out.resize(glslang_program_SPIRV_get_size(pr));
+  if (out.empty()) { log = "SPIR-V vazio"; glslang_program_delete(pr); glslang_shader_delete(sh); return false; }
   glslang_program_SPIRV_get(pr, out.data());
   glslang_program_delete(pr); glslang_shader_delete(sh);
   if (!cachePath.empty()) {
@@ -692,6 +735,11 @@ void Submit(bool wait) {
 
 void ResetSlot(Slot& s) {
   WaitSlot(s);
+  if (!s.readbacks.empty()) {
+    vmaInvalidateAllocation(V.vma, s.stream.alloc, 0, VK_WHOLE_SIZE);
+    auto rb = std::move(s.readbacks); s.readbacks.clear();
+    for (auto& r : rb) r.done(r.ptr);
+  }
   VKCHECK(vkResetCommandPool(V.dev, s.pool, 0));
   for (auto& f : s.deletions) f();
   s.deletions.clear();
@@ -1085,6 +1133,29 @@ void InitDevice() {
 }  // namespace
 
 namespace nxgl {
+void ReadPixelsAsync(int x, int y, int w, int h, std::function<void(const uint8_t*)> done) {
+  if (w <= 0 || h <= 0) return;
+  GFbo* f = nullptr; if (S.fbo) { auto it = g_fbos.find(S.fbo); if (it != g_fbos.end()) f = &it->second; }
+  auto sit = g_texs.find(ColorOf(f)); if (sit == g_texs.end()) return;
+  GTex& src = sit->second;
+  if (BytesPerTexel(src.fmt) != 4) return;
+  FlushPass();
+  BeginRecording();
+  Realize(src);
+  if (!src.img) return;
+  VkCommandBuffer cb = Cur().main;
+  Barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  auto st = AllocFrom(Cur().stream, size_t(w) * h * 4, 16, kStreamUsage);
+  if (st.buf != Cur().stream.buf) return;  // só no anel (o buffer extra morre antes da entrega)
+  VkBufferImageCopy r{};
+  r.bufferOffset = st.off; r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, f ? uint32_t(f->colorLevel) : 0, 0, 1};
+  r.imageOffset = {x, y, 0}; r.imageExtent = {uint32_t(w), uint32_t(h), 1};
+  vkCmdCopyImageToBuffer(cb, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, st.buf, 1, &r);
+  VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+  src.useBatch = g_batch;
+  Cur().readbacks.push_back({st.ptr, std::move(done)});
+}
 Stats TakeStats() { Stats s = g_stats; g_stats = Stats{}; return s; }
 const char* DeviceName() { return V.name.c_str(); }
 }  // namespace nxgl
