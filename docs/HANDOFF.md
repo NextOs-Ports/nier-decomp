@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Música e desempenho na vila em 28/11/2026
+
+A captura HDMI da partida mostrou cortes em blocos de 256 amostras durante a música. As medições com o save da vila identificaram a indicação de silêncio no mixer do jogo e as rotinas mais caras de colisão e áudio. [Provas e reconstruções](../evidence/som-fps-vila-20261128.md)
+
 ## Vila em cores e slot de gameplay em 28/11/2026
 
 A versão desta rodada carrega o save da vila, apresenta as texturas de terreno e mantém o controle durante caminhada, salto e ataque. A prova reúne as correções do tradutor, os estados de material e as medições do mesmo ponto. O acervo guarda as imagens comparáveis e o save privado. [Prova da vila em cores](../evidence/vila-cor-fps-20261128.md)

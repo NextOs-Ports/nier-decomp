@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -57,6 +58,7 @@ struct Call { uint32_t target; uint64_t r[8]; uint64_t f[4]; };
 std::vector<Call> g_calls;
 int g_callargs = 6;
 bool g_callret_ptr = false;
+bool g_resample_source = false;
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
 bool g_nan_payload_ok = false;
@@ -85,7 +87,7 @@ void on_segv(int, siginfo_t* si, void*) {
   _exit(99);
 }
 
-void fake_target(PPCContext& ctx, uint8_t*) {
+void fake_target(PPCContext& ctx, uint8_t* base) {
   Call c{(uint32_t)ctx.ctr.u32, {}, {}};
   PPCRegister* g[] = {&ctx.r3,&ctx.r4,&ctx.r5,&ctx.r6,&ctx.r7,&ctx.r8,&ctx.r9,&ctx.r10};
   PPCRegister* f[] = {&ctx.f1,&ctx.f2,&ctx.f3,&ctx.f4};
@@ -93,6 +95,23 @@ void fake_target(PPCContext& ctx, uint8_t*) {
   for (int i = 0; i < 4; ++i) c.f[i] = f[i]->u64;
   uint64_t h = 0x9E3779B97F4A7C15ull * (c.target + 1);
   for (int i = 0; i < g_callargs; ++i) h = (h ^ c.r[i]) * 0x100000001B3ull;
+  if (g_resample_source) {
+    const uint32_t descriptor = ctx.r4.u32;
+    const uint32_t object = ctx.r3.u32;
+    const unsigned channels = base[object + 4], count = base[object + 5];
+    auto put = [&](uint32_t addr, uint32_t word) {
+      word = __builtin_bswap32(word);
+      std::memcpy(base + addr, &word, 4);
+    };
+    put(descriptor + 68, channels);
+    put(descriptor + 72, count);
+    for (unsigned ch = 0; ch < channels; ++ch) {
+      uint32_t address;
+      std::memcpy(&address, base + descriptor + 4*ch, 4);
+      base[descriptor + 80 + ch] = (base[object + 6] >> ch) & 1;
+      std::memcpy(base + __builtin_bswap32(address), base + kScratch + 0x20000 + 516*ch, 516);
+    }
+  }
   g_calls.push_back(c);
   ctx.r3.u64 = (h >> 7) & ((h & 1) ? 0xFFFFFFFFull : 0x3ull);   // ora booleano, ora valor cheio
   if (g_callret_ptr) ctx.r3.u64 = kScratch + 0x8000 + (uint32_t)((h >> 9) % (kScratchSize - 0x10000)) / 16 * 16;
@@ -458,6 +477,7 @@ int main(int argc, char** argv) {
     int callargs = spec.count("callargs") ? (int)spec["callargs"].lo : 6;
     g_callargs = callargs;
     g_callret_ptr = spec.count("callret") && spec["callret"].kind == "ptr";
+    g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
     g_nan_payload_ok = spec.count("nan") && spec["nan"].kind == "payload";
     std::mt19937_64 rng(0x4E4945520000ull ^ e.addr);
     int ok = 0, both_fault = 0; std::string err; Timing tm;
@@ -497,6 +517,187 @@ int main(int argc, char** argv) {
         if (i % 4 == 1) in.r3.u64 = in.r4.u32;
         if (i % 4 == 2) in.r3.u64 = in.r5.u32 + 16;
         if (i % 4 == 3) in.r4.u64 = in.r5.u32;
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "audio_ring") {
+        const uint32_t ring = 0x5000, data = 0x8000, span = 0xa000;
+        auto put = [&](uint32_t off, uint32_t word) {
+          word = __builtin_bswap32(word);
+          std::memcpy(s.data() + off, &word, 4);
+        };
+        const uint32_t cap = i % 31 == 0 ? 0 : 1 + rng()%2048;
+        const uint32_t pos = rng()%(cap+1), count = i%7 ? rng()%129 : 0;
+        const uint32_t mode = i%19 ? rng()%2 : uint32_t(rng());
+        put(ring+8,0);
+        put(ring+16,rng()%(cap+1)); put(ring+20,rng()%(cap+1));
+        put(ring+24,pos); put(ring+28,pos);
+        put(ring+32,kScratch+data); put(ring+36,cap); put(ring+40,rng()%129);
+        put(span,i%13==0 ? 0 : kScratch+data+((i%3 && cap) ? (pos+cap-(count%cap))%cap : pos));
+        put(span+4,count);
+        in.r3.u64=kScratch+ring; in.r4.u64=mode;
+        in.r5.u64=e.addr==0x8250c918 ? (i%3 ? UINT32_MAX : rng()%512) : kScratch+span;
+        in.r6.u64=kScratch+span;
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "ray_meshes") {
+        auto put = [&](uint32_t off,uint32_t word) { word=__builtin_bswap32(word); std::memcpy(s.data()+off,&word,4); };
+        auto real = [&](uint32_t off,float v) { uint32_t w; std::memcpy(&w,&v,4); put(off,w); };
+        const uint32_t ray=0x5000+i%4, groups=0x7000, hit=0x8000, bounds=0x8800;
+        const unsigned count=i%7;
+        in.r3.u64=kScratch+ray; in.r4.u64=count; in.r5.u64=kScratch+groups;
+        in.r6.u64=i%5 ? 0 : kScratch+bounds; in.r7.u64=kScratch+hit;
+        real(ray,.125f); real(ray+4,.25f); real(ray+8,9.f);
+        real(ray+12,0.f); real(ray+16,0.f); real(ray+20,i%9 ? -1.f : 0.f); real(ray+24,128.f);
+        real(hit+4,i%23 ? 128.f : 0.f);
+        for (uint32_t j=0;j<count;++j) {
+          uint32_t g=groups+j*32, idx=0xa000+j*256, vtx=0xb000+j*1024, mat=0xd000+j*128;
+          const unsigned tris=rng()%12;
+          real(bounds+4*j,float(j));
+          put(g+8,tris); put(g+16,i%3 ? kScratch+mat : 0);
+          put(g+20,kScratch+idx); put(g+24,kScratch+vtx);
+          for(unsigned m=0;m<32;++m) real(mat+4*m,m%16%5==0 ? 1.f : 0.f);
+          if (i%2) { real(mat+64+48,.125f); real(mat+64+20,1.5f); real(mat+4,.125f); }
+          for(unsigned k=0;k<tris;++k) {
+            unsigned id=3*k;
+            put(idx+8*k,(id<<16)|(id+1)); put(idx+8*k+4,((id+2)<<16)|(rng()%32768));
+            float h=float(int(rng()%60)-30)/4, skew=float(int(rng()%30)-15)/40;
+            for(unsigned v=0;v<3;++v) {
+              real(vtx+12*(id+v),v==1 ? 2.f+skew : -.25f);
+              real(vtx+12*(id+v)+4,v==2 ? 1.5f : -.25f);
+              real(vtx+12*(id+v)+8,h+v*skew);
+            }
+          }
+        }
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "ray_triangle") {
+        auto put = [&](uint32_t addr, float value) {
+          uint32_t w;
+          std::memcpy(&w, &value, 4);
+          w = __builtin_bswap32(w);
+          std::memcpy(s.data() + addr, &w, 4);
+        };
+        const uint32_t third = __builtin_bswap32(kScratch + 0x7800);
+        std::memcpy(st.data() + (kSp - kStack) + 84, &third, 4);
+        for (unsigned reg = 3; reg <= 10; ++reg) {
+          const uint32_t addr = 0x6000 + 48 * reg;
+          gpr(in, reg)->u64 = kScratch + addr + rng()%16;
+          for (unsigned axis = 0; axis < 4; ++axis) {
+            float x = float(int(rng()%201)-100) / 29;
+            if (i%4) {
+              if (reg == 3) x = axis == 2 ? 1.f : float(int(rng()%121)-10) / 100;
+              if (reg == 4) x = axis == 2 ? (i%11 == 0 ? .5f : -1.f) : 0.f;
+              if (reg == 5) x = i%17 ? 8.f : .5f;
+              if (reg == 6) x = 0;
+              if (reg == 7) x = axis == 0 ? 1.f : 0.f;
+              if (reg == 8) x = axis == 1 ? 1.f : 0.f;
+              if (i%13 == 0 && (reg == 3 || reg == 4) && axis == 2) x = 0;
+            }
+            put(addr + axis*4,x);
+          }
+        }
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "spatial_hash") {
+        const uint32_t grid = 0x6000, ray = 0x6400;
+        auto put = [&](uint32_t off, uint32_t word) {
+          word = __builtin_bswap32(word);
+          std::memcpy(s.data() + off, &word, 4);
+        };
+        auto real = [&](uint32_t off, float value) {
+          uint32_t w;
+          std::memcpy(&w, &value, 4);
+          put(off, w);
+        };
+        auto coord = [&]() { return float(int(rng() % 2001) - 1000) / 127.f; };
+        const unsigned bins = 1 + rng() % 43, levels = rng() % 5, slot = rng() % 4;
+        in.r3.u64 = kScratch + grid;
+        in.r4.u64 = kScratch + ray + (i % 21 ? 0 : i % 16);
+        in.r5.u64 = slot;
+        put(grid + 52, i % 23 != 0);
+        put(grid + 56, 0);
+        put(grid + 60, i % 13 ? rng() % 16 : 0);
+        put(grid + 68, levels);
+        put(grid + 72, bins);
+        put(grid + 88, kScratch + 0x6800);
+        put(grid + 100, kScratch + 0x7000);
+        put(grid + 112, kScratch + 0x7500);
+        put(grid + 120, kScratch + 0x7800);
+        put(0x7800 + 4 * slot, kScratch + 0x20000);
+        const float length = i % 19 == 0 ? 0 : coord();
+        real(ray + 12, length);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+          real(grid + 16 + 4*axis, 1.f + float(rng() % 16) / 8.f);
+          real(ray + 4*axis, i % 7 ? coord() : float(int(rng()%5)-2));
+          real(ray + 16 + 4*axis, i % (axis+3) ? coord() / 4.f : 0);
+        }
+        uint32_t at = 0x9000;
+        for (unsigned j = 0; j < bins; ++j) {
+          const unsigned n = rng() % 8;
+          put(0x6800 + 4*j, n ? kScratch + at : 0);
+          for (unsigned k = 0; k < n; ++k, at += 48) {
+            for (unsigned axis = 0; axis < 3; ++axis) {
+              float lo = coord() - 3;
+              real(at + 4*axis, lo);
+              real(at + 16 + 4*axis, lo + float(rng() % 160) / 16);
+            }
+            put(at + 32, k + 1 < n ? kScratch + at + 48 : 0);
+          }
+        }
+      }
+      if (g_resample_source) {
+        const uint32_t voice = 0x5000, dst = 0x7000;
+        auto put = [&](uint32_t addr, uint32_t value) {
+          value = __builtin_bswap32(value);
+          std::memcpy(s.data() + addr, &value, 4);
+        };
+        auto real = [&](uint32_t addr, float value) {
+          uint32_t word;
+          std::memcpy(&word, &value, 4);
+          put(addr, word);
+        };
+        const unsigned channels = rng() % 9, count = rng() % 129;
+        in.r3.u64 = kScratch + voice;
+        in.r4.u64 = kScratch + dst;
+        in.r6.u64 = i % 13 || !count ? count : count - 1;
+        in.r7.u64 = i % 15 ? rng() % 129 : 0;
+        in.r8.u64 = i % 3 ? rng() % 32 : 0;
+        put(voice + 8, kScratch + 0xa000);
+        put(0xa000, i % 19 ? kScratch : 0);
+        s[4] = channels;
+        s[5] = count;
+        s[6] = uint8_t(rng());
+        real(voice + 28, i % 4 ? float(rng() % 1200) / 431.f : 1.f);
+        real(voice + 32, i % 5 ? float(rng() % 100) / 61.f : 0.f);
+        if (i % 67 == 0) real(voice + 32, std::numeric_limits<float>::quiet_NaN());
+        if (i % 71 == 0) real(voice + 28, -0.75f);
+        if (i % 83 == 0) real(voice + 28, std::numeric_limits<float>::infinity());
+        put(dst + 64, channels);
+        put(dst + 72, 160);
+        for (unsigned ch = 0; ch < channels; ++ch) {
+          put(dst + ch*4, kScratch + 0x10000 + 1024*ch);
+          s[voice + 100 + ch] = rng() % 2;
+          s[dst + 80 + ch] = rng() % 3;
+        }
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "adpcm_blocks") {
+        const unsigned channels = i % 8;
+        const unsigned blocks = 1 + rng() % 8;
+        const unsigned stop = i % 3 ? blocks * channels : rng() % (blocks * channels + 1);
+        const uint32_t state = 0x4000, data = 0x6000, pointers = 0x8000;
+        in.r3.u64 = kScratch + state;
+        in.r4.u64 = i % 9 == 0 ? 0 : blocks * 32 - rng() % 32;
+        in.r5.u64 = kScratch + data;
+        in.r6.u64 = blocks * channels * 18 - (channels && i % 5 == 0 ? 1 : 0);
+        in.r7.u64 = kScratch + 0xb000;
+        in.r8.u64 = i % 31 ? channels : channels + 1;
+        in.r9.u64 = kScratch + pointers;
+        in.r10.u64 = i % 13 ? blocks * 32 : 31;
+        s[state] = channels;
+        for (unsigned j = 0; j < channels; ++j) {
+          uint32_t dest = __builtin_bswap32(kScratch + 0x10000 + j * 4096);
+          std::memcpy(s.data() + pointers + 4*j, &dest, sizeof(dest));
+        }
+        for (unsigned j = 0; j < channels * blocks; ++j) {
+          s[data + 18*j] &= 0x7f;
+          if (j == stop) s[data + 18*j] |= 0x80;
+        }
       }
       if (spec.count("fixture") && spec["fixture"].kind == "mix_alias") {
         if (i % 4 == 1) in.r4.u64 = in.r3.u32;

@@ -166832,11 +166832,15 @@
    "address": 2186278336,
    "size": 944,
    "name": "sub_824FF5C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 944,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_resample.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186279280,
@@ -169830,11 +169834,15 @@
    "address": 2186326136,
    "size": 1304,
    "name": "sub_8250B078",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 1304,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/adpcm_decoder.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186327440,
@@ -170288,31 +170296,43 @@
    "address": 2186332440,
    "size": 368,
    "name": "sub_8250C918",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_ring.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186332808,
    "size": 344,
    "name": "sub_8250CA88",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 344,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_ring.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186333152,
    "size": 360,
    "name": "sub_8250CBE0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 360,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_ring.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186333512,
@@ -214486,11 +214506,15 @@
    "address": 2187058472,
    "size": 608,
    "name": "sub_825BDD28",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 608,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ray_triangle.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187059080,
@@ -214576,11 +214600,15 @@
    "address": 2187063632,
    "size": 1048,
    "name": "sub_825BF150",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 1048,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ray_triangle.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187064680,
@@ -214884,11 +214912,15 @@
    "address": 2187082784,
    "size": 1340,
    "name": "sub_825C3C20",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 1340,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/spatial_query.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187084128,

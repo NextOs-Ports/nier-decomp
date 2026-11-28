@@ -17,14 +17,14 @@
       "percent": 100.0
     },
     "decompiled": {
-      "functions": 3240,
-      "bytes": 175680,
-      "percent": 3.2702
+      "functions": 3248,
+      "bytes": 181996,
+      "percent": 3.3878
     },
     "verified": {
-      "functions": 3222,
-      "bytes": 172952,
-      "percent": 3.2194
+      "functions": 3230,
+      "bytes": 179268,
+      "percent": 3.337
     }
   }
 }
