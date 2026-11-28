@@ -1,4 +1,10 @@
-# Estado para continuação — 07/11/2026 22:15 (fim da rodada da tarde/noite)
+# Continuação do NieR de Xbox 360
+
+## Aquário Vulkan em 28/11/2026
+
+A transição do prólogo para a vila chegou à casa de Yonah e ao controle do personagem. A reprodução encurtou o combate em dados de laboratório e usou um perfil separado. A versão mantém as sombras do jogo, consome a limpeza de profundidade antes de ler o mapa e decodifica a cadência de apresentação do XDK. As medições, os limites e os identificadores da build estão em [prova da vila](../evidence/vila-vulkan-20261128.md).
+
+## Estado anterior — 07/11/2026 22:15 (fim da rodada da tarde/noite)
 
 ## Onde estamos
 - **Imagem até a gameplay: FECHADA, PC ≈ Mali-450 (.164).** Prólogo com cor (sala nevada, prateleiras, destroços), Nier inteiro e texturizado, HUD, tutorial "Controls", tarjas de cutscene fiéis (preto 30% do próprio jogo). Prova: `nier-build/c1/provas/i3-pc-vs-164-gameplay.png`, `marco1-164-*.png`.

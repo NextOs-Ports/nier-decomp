@@ -10,6 +10,7 @@ cd "$dir" || exit 1
 export LD_LIBRARY_PATH="$dir:/usr/lib/nextos-vulkan-s4"
 export VK_DRIVER_FILES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json VK_ICD_FILENAMES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json
 export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$dir/shaders" NXGL_PIPELINE_CACHE="$dir/cache/pipelines.bin" NXVK_HEADLESS=1 SDL_VIDEO_DRIVER=offscreen  # áudio real em silêncio (--audio_mute): sem saída de som o jogo fica preso no esmaecimento preto
+export NIER_CAPTURE_PROFILE=1
 export NIER_INPUT_SCRIPT="$(cat "$roteiro")"
 for kv in "$@"; do export "$kv"; done
 # ocupação da GPU a cada 5 s (contadores do driver): mostra se o trecho lento é GPU cheia ou espera de vsync/CPU

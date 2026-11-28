@@ -360,16 +360,19 @@ VkFormat PickDepthFormat() {
 
 void DestroyTexImage(GTex& t) {
   if (!t.img) return;
-  VkImage img = t.img; VmaAllocation a = t.alloc; VkImageView v = t.view; auto lv = t.levelViews; auto fbs = t.fbKeys;
-  Cur().deletions.push_back([img, a, v, lv, fbs] {
-    for (uint64_t k : fbs) { auto it = g_framebuffers.find(k); if (it != g_framebuffers.end()) { vkDestroyFramebuffer(V.dev, it->second, nullptr); g_framebuffers.erase(it); } }
+  VkImage img = t.img; VmaAllocation a = t.alloc; VkImageView v = t.view; auto lv = std::move(t.levelViews);
+  std::vector<VkFramebuffer> retired;
+  for (uint64_t key : t.fbKeys) {
+    auto node = g_framebuffers.extract(key);
+    if (!node.empty()) retired.push_back(node.mapped());
+  }
+  t.fbKeys.clear();
+  Cur().deletions.push_back([img, a, v, lv = std::move(lv), retired = std::move(retired)] {
+    for (VkFramebuffer fb : retired) vkDestroyFramebuffer(V.dev, fb, nullptr);
     for (VkImageView x : lv) if (x) vkDestroyImageView(V.dev, x, nullptr);
     if (v) vkDestroyImageView(V.dev, v, nullptr);
     vmaDestroyImage(V.vma, img, a);
   });
-  // remove já do cache para ninguém reusar framebuffer com vista morta
-  for (uint64_t k : t.fbKeys) g_framebuffers.erase(k);
-  t.fbKeys.clear();
   t.img = VK_NULL_HANDLE; t.alloc = VK_NULL_HANDLE; t.view = VK_NULL_HANDLE; t.levelViews.clear();
   t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
@@ -1855,11 +1858,22 @@ void nxglDeleteProgram(GLuint program) {
 void nxglDeleteRenderbuffers(GLsizei n, const GLuint* ids) { nxglDeleteTextures(n, ids); }
 void nxglDeleteShader(GLuint) {}
 void nxglDeleteTextures(GLsizei n, const GLuint* ids) {
-  for (GLsizei i = 0; i < n; ++i) {
-    auto it = g_texs.find(ids[i]); if (it == g_texs.end() || ids[i] == g_whiteTex) continue;
-    if (TexInOpenPass(ids[i])) FlushPass();
+  auto release = [](GLuint id) {
+    auto it = g_texs.find(id);
+    if (it == g_texs.end() || id == g_whiteTex) return;
+    if (TexInOpenPass(id)) FlushPass();
+    for (auto& bound : S.tex) if (bound == id) bound = 0;
     DestroyTexImage(it->second);
     g_texs.erase(it);
+  };
+  for (GLsizei i = 0; i < n; ++i) {
+    const GLuint id = ids[i];
+    auto it = gamma::g_cache.lower_bound({id, 0});
+    while (it != gamma::g_cache.end() && it->first.first == id) {
+      release(it->second.id);
+      it = gamma::g_cache.erase(it);
+    }
+    release(id);
   }
 }
 void nxglDepthFunc(GLenum func) { S.depthFunc = func; }

@@ -1,5 +1,11 @@
 # Atualizações
 
+## 2026-11-28
+
+- Aquário Vulkan libera texturas, cópias de gama e índices do cenário anterior. A entrada na vila passou da cutscene ao diálogo e ao menu do personagem.
+- O port aplica as limpezas de cor e profundidade na ordem do jogo, incluindo a leitura de um mapa de sombra antes do primeiro desenho. O lançador do Aquário usa as sombras do jogo.
+- A apresentação interpreta o estado 94 do XDK. O diálogo de Yonah passou de 15,0 a 16,9 quadros/s na comparação da bancada. A medição detalhada de CPU por desenho continua disponível no laboratório.
+
 ## 2026-11-07
 
 - Fechamento da rodada: lotes 19 e 20 de bibliotecas do X1, lançador com pasta de save gravável, estado final do renderizador e das 5 rodadas no Mali-450 (lógica a 100% do tempo real; 3D no aparelho pendente da criação do save). HANDOFF com próximos passos.

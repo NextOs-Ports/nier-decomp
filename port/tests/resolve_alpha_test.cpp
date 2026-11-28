@@ -57,9 +57,56 @@ int main() {
     frame.cmds={draw,cmd};g_frames.store(1);PlanDirectPasses(frame);
     if(!g_resolveDirect[1]||g_redirects[0].skip||g_redirects[0].w!=int(size)||g_redirects[0].h!=int(size))return 11;
   }
+  // The village clears a shadow surface and resolves it before drawing any casters.
+  // Exercise that order on a new target, with distinct rectangles for color and depth.
+  put(nier::d3d::kSurfaceInfo - nier::d3d::kStateBegin, 32);
+  Cmd clear{Kind::Resolve};
+  clear.flags = 0x300;
+  clear.argb = 0xff00ff00;
+  clear.clearDepth = 0.25f;
+  ReplayResolve(frame, clear, false);
+  clear.hasRect = true;
+  clear.rect[2] = clear.rect[3] = 4;
+  clear.flags = 0x100;
+  clear.argb = 0xffff0000;
+  ReplayResolve(frame, clear, false);
+  clear.flags = 0x200;
+  clear.rect[0] = 4;
+  clear.rect[2] = 8;
+  clear.clearDepth = 0.75f;
+  ReplayResolve(frame, clear, false);
+  cmd.flags = 4;
+  put(fetch + 4, 0x20000 | nier::xenos::k248);
+  ReplayResolve(frame, cmd, false);
+  Target& shadow = g_targets[32];
+  if (!shadow.fbo || !shadow.depth || !shadow.pendingClears.empty()) return 12;
+  BindFbo(shadow.fbo);
+  auto matches = [&](int x, uint8_t red, uint8_t green) {
+    uint8_t pixel[4]{};
+    glReadPixels(x, shadow.h - 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    return pixel[0] == red && pixel[1] == green && pixel[2] == 0 && pixel[3] == 255;
+  };
+  if (!matches(1, 255, 0) || !matches(6, 0, 255)) return 13;
+  // A white quad at depth 0.5 must pass only in the second rectangle (depth 0.75).
+  glViewport(0, 0, shadow.w, shadow.h);
+  glDepthRangef(0.0f, 1.0f);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LESS);
+  glDisable(GL_BLEND);
+  UseProgram(g_blitProgram);
+  BindTexture(0, White());
+  glUniform4f(g_blitRect, 1, 1, 0, 0);
+  glUniform1f(g_blitFlip, 0);
+  glBindBuffer(GL_ARRAY_BUFFER, g_blitBuffer);
+  SetAttribs(1);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  uint8_t inside[4]{};
+  glReadPixels(6, shadow.h - 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, inside);
+  if (!matches(1, 255, 0) || inside[0] != 255 || inside[1] != 255 || inside[2] != 255) return 14;
   GLenum error=glGetError();
   eglMakeCurrent(g_eglDisplay,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
   eglDestroyContext(g_eglDisplay,g_eglContext);eglDestroySurface(g_eglDisplay,g_eglSurface);eglTerminate(g_eglDisplay);
-  std::printf("%s 256 RGBA values: keep blit, FBO alias, opaque presentation, 1x1/2x2/4x4 resolve/planning; GL 0x%x\n",error?"FAIL":"PASS",error);
+  std::printf("%s 256 RGBA values: keep blit, FBO alias, opaque presentation, 1x1/2x2/4x4 resolve/planning, ordered color/depth clears before resolve; GL 0x%x\n",error?"FAIL":"PASS",error);
   return error?8:0;
 }

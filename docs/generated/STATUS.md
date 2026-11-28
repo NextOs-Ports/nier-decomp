@@ -8,8 +8,8 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Cobertura cumulativa | Funções | Bytes | Porcentagem |
 | --- | ---: | ---: | ---: |
 | Código traduzido ou reconstruído | 22441 | 5372176 | 100.00% |
-| Fonte reconstruída | 1018 | 118000 | 2.20% |
-| Decompilação verificada | 1017 | 117816 | 2.19% |
+| Fonte reconstruída | 3236 | 175104 | 3.26% |
+| Decompilação verificada | 3218 | 172376 | 3.21% |
 
 ## Marcos
 
@@ -23,6 +23,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Primeira área com imagem GLES2 | pending | — |
 | Movimento, câmera e combate | pending | — |
 | Áudio, controles, transições e saves | pending | — |
+| Aquário Vulkan, entrada na vila e controle após o diálogo | done | [registro](../../evidence/vila-vulkan-20261128.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

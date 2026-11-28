@@ -152,6 +152,7 @@ struct Cmd {
   bool residentIndices = false;
   uint32_t inputCount = 0, vertexCount = 0, indexCount = 0;
   uint32_t flags = 0, argb = 0;
+  float clearDepth = 1.0f;
   int32_t rect[4] = {};
   bool hasRect = false;
   bool up = false;  // BeginVertices (2D/UI); falso = DrawVertices/DrawIndexedVertices
@@ -209,6 +210,12 @@ void RecordSkip(const char* reason) {
 }
 
 // ---------------------------------------------------------------- GL (thread de render)
+struct TargetClear {
+  uint32_t flags, argb;
+  float depth;
+  bool hasRect;
+  std::array<int32_t, 4> rect;
+};
 struct Target {
   GLuint texture = 0, fbo = 0, depth = 0; int w = 0, h = 0; uint64_t clearedFrame = ~0ull; uint64_t drew3DFrame = ~0ull; bool from3D = false;
   // Resolve sem cópia (C1-G0): depois de um Resolve de tela cheia a textura do alvo passa ao destino (troca de
@@ -218,7 +225,7 @@ struct Target {
   uint64_t gameClearFrame = ~0ull;  // quadro do último ClearF de cor do jogo neste alvo (conteúdo válido sem 3D)
   // limpeza do jogo pendente: aplicada só quando o alvo é usado (desenho, Resolve, passe direto); alvo nunca usado no
   // quadro (sombra pulada, desenhos redirecionados) não ganha passe vazio na GPU
-  bool pendClear = false; uint32_t pendArgb = 0, pendFlags = 0; bool pendHasRect = false; int32_t pendRect[4] = {};
+  std::vector<TargetClear> pendingClears;
   bool holderColorOnly = false;  // a troca levou só a cor: a profundidade da cena continua neste alvo
   // Resolve repetido da mesma tela para um 2º destino: este destino aponta para o outro só neste quadro
   // (sharedFrom/sharedFrame); mantém os próprios recursos (nada recriado por quadro na Mali).
@@ -234,6 +241,7 @@ uint64_t g_mainTarget = 0;
 GLuint g_blitProgram = 0, g_blitBuffer = 0, g_vertexBuffer = 0, g_indexBuffer = 0;
 GLint g_blitRect = -1, g_blitFlip = -1;
 bool DiagOsso() { static bool on = std::getenv("NIER_DIAG_OSSO") != nullptr; return on; }  // [nier-osso]/[nier-dyn] só com NIER_DIAG_OSSO=1
+bool CaptureProfile() { static const bool on = std::getenv("NIER_CAPTURE_PROFILE") != nullptr; return on; }
 bool GlProfile() { static bool on = std::getenv("NIER_GL_PROFILE") != nullptr; return on; }
 // Cache de estado GL na CPU (como o glCache do Rayman): nenhum glGet e nenhuma chamada redundante no quadro.
 // Quem muda estado fora deste cache (CreateTarget, blit, apresentação) chama InvalidateGl().
@@ -390,7 +398,11 @@ void ReleaseTarget(Target& t) {
 uint32_t g_targetCreates = 0;  // alvos (re)criados na janela: na Mali cada criação custa ms
 void CreateTarget(Target& t, int w, int h, bool withDepth) {
   ++g_targetCreates;
+  auto pending = std::move(t.pendingClears);
+  const auto gameClearFrame = t.gameClearFrame;
   ReleaseTarget(t);
+  t.pendingClears = std::move(pending);
+  t.gameClearFrame = gameClearFrame;
   InvalidateGl();  // liga textura/FBO/renderbuffer fora do cache
   t.w = w; t.h = h;
   glGenTextures(1, &t.texture);
@@ -464,22 +476,34 @@ Target& DirectTarget(uint64_t key, int w, int h) {
   return t;
 }
 void ApplyPendingClear(Target& t, GLuint fbo, int w, int h) {
-  if (!t.pendClear) return;
-  t.pendClear = false;
+  if (t.pendingClears.empty()) return;
   const float s = Scale();
   BindFbo(fbo);
   g_gl.fixedValid = false;
-  glDisable(GL_SCISSOR_TEST);
   glColorMask(1, 1, 1, 1);
   glDepthMask(GL_TRUE);
-  glClearColor(((t.pendArgb >> 16) & 255) / 255.f, ((t.pendArgb >> 8) & 255) / 255.f, (t.pendArgb & 255) / 255.f, (t.pendArgb >> 24) / 255.f);
-  glClearDepthf(1.0f);
-  if (t.pendHasRect) {  // retângulo do guest (x1, y1, x2, y2)
-    const int x0 = int(t.pendRect[0] * s), y0 = int(t.pendRect[1] * s), x1 = std::min(w, int(std::ceil(t.pendRect[2] * s))), y1 = std::min(h, int(std::ceil(t.pendRect[3] * s)));
-    if (x0 > 0 || y0 > 0 || x1 < w || y1 < h) { glEnable(GL_SCISSOR_TEST); glScissor(x0, h - y1, std::max(0, x1 - x0), std::max(0, y1 - y0)); }
+  for (const auto& clear : t.pendingClears) {
+    if (clear.hasRect) {
+      const int x0 = std::clamp(int(std::floor(clear.rect[0] * s)), 0, w);
+      const int y0 = std::clamp(int(std::floor(clear.rect[1] * s)), 0, h);
+      const int x1 = std::clamp(int(std::ceil(clear.rect[2] * s)), 0, w);
+      const int y1 = std::clamp(int(std::ceil(clear.rect[3] * s)), 0, h);
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(x0, h - y1, std::max(0, x1 - x0), std::max(0, y1 - y0));
+    } else {
+      glDisable(GL_SCISSOR_TEST);
+    }
+    if (clear.flags & 0x100) {
+      const uint32_t argb = clear.argb;
+      glClearColor(((argb >> 16) & 255) / 255.f, ((argb >> 8) & 255) / 255.f,
+                   (argb & 255) / 255.f, (argb >> 24) / 255.f);
+    }
+    if (clear.flags & 0x200) glClearDepthf(clear.depth);
+    glClear(((clear.flags & 0x100) ? GL_COLOR_BUFFER_BIT : 0) |
+            ((clear.flags & 0x200) ? GL_DEPTH_BUFFER_BIT : 0));
   }
-  glClear(((t.pendFlags & 0x100) ? GL_COLOR_BUFFER_BIT : 0) | ((t.pendFlags & 0x200) ? GL_DEPTH_BUFFER_BIT : 0));
   glDisable(GL_SCISSOR_TEST);
+  t.pendingClears.clear();
 }
 uint64_t TargetKeyOf(const uint8_t* state);
 Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
@@ -508,10 +532,26 @@ Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
 // Conferência de mudança com recuo (regime ≤ 1 ms/quadro na Mali): textura que não muda é conferida a cada
 // 2, 4, … 64 quadros; a que já mudou alguma vez, no máximo a cada 8 (texto novo aparece em < 0,3 s a 30 fps);
 // a que muda sempre (planos de vídeo) volta a ser conferida todo quadro.
-struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t checkedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; };
+struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; };
 std::unordered_map<uint64_t, Texture> g_textures;
 std::vector<uint8_t> g_pixels;
 GLuint g_white = 0;
+
+// Only guest-backed textures can be reconstructed here. Render targets keep their own lifetime.
+void TrimGuestTextures(uint64_t frame) {
+  if (frame % 60 != 0) return;
+  size_t removed = 0;
+  for (auto it = g_textures.begin(); it != g_textures.end();) {
+    if (frame - it->second.lastUsed <= 120) {
+      ++it;
+      continue;
+    }
+    if (it->second.id) glDeleteTextures(1, &it->second.id);
+    it = g_textures.erase(it);
+    ++removed;
+  }
+  if (removed) std::fprintf(stderr, "[nier-texturas] descartadas %zu, restantes %zu\n", removed, g_textures.size());
+}
 
 // Conteúdo inteiro até 2 MB (atlas de fonte e texturas escritas pela CPU mudam em poucos bytes);
 // acima disso, 64 amostras. Pendente para a Mali: trocar por write watch da memória física (ReXGlue).
@@ -602,6 +642,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved) {
   }
   Texture& tex = g_textures[key ^ uint64_t(t.format) << 58];
   uint64_t frame = g_frames.load();
+  tex.lastUsed = frame;
   if (tex.id && (tex.checkedFrame == frame || frame < tex.nextCheck)) return tex.id;
   tex.checkedFrame = frame;
   uint32_t bpe = xenos::BytesPerElement(t.format);
@@ -2186,7 +2227,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não pode crescer a memória sem fim
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
   Target& drawTarget = rd.key ? DirectTarget(rd.key, rd.w, rd.h) : CurrentTarget(state);
-  if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && it->second.pendClear) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h);
+  if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && !it->second.pendingClears.empty()) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h);
   if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
@@ -2631,7 +2672,11 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
   uint64_t srcKey = TargetKeyOf(state);
   bool clears = c.flags & 0x300;
   float s = Scale();
-  if (c.fetch != SIZE_MAX && !direct && !(c.flags & 4)) if (auto it = g_targets.find(srcKey); it != g_targets.end() && it->second.pendClear) CurrentTarget(state, false);  // limpeza pendente antes da cópia
+  if (c.fetch != SIZE_MAX && !direct) {
+    auto target = g_targets.find(srcKey);
+    if (target != g_targets.end() && !target->second.pendingClears.empty())
+      CurrentTarget(state, false);
+  }
   if ((c.flags & 4) && c.fetch != SIZE_MAX) {
     // Resolve de profundidade: a textura fmt 22 passa a ser a textura de profundidade do FBO que tem a cena
     // (o próprio alvo, ou o destino do alias se a cor já foi resolvida antes).
@@ -2746,12 +2791,12 @@ void ReplayResolve(const Frame& f, const Cmd& c, bool direct, int keep = 0) {
     static const bool abNoFresh = std::getenv("NIER_AB_NO_CLEARFRESH") != nullptr;
     if ((c.flags & 0x100) && c.fetch == SIZE_MAX && !abNoFresh) src.gameClearFrame = g_frames.load();  // ClearF do jogo: a tela resolvida depois vale para a interface
     if (std::getenv("NIER_TRACE_RESOLVE")) std::fprintf(stderr, "[nier-clear-replay] alvo %016llX fbo %u tex %u holder %016llX flags %X argb %08X\n", (unsigned long long)srcKey, src.fbo, src.texture, (unsigned long long)src.holder, c.flags, c.argb);
-    const uint32_t prev = src.pendClear ? src.pendFlags : 0;
-    src.pendClear = true; src.pendArgb = c.argb; src.pendFlags = (c.flags & 0x300) | prev;  // limpezas seguidas: soma cor e Z
-    src.pendHasRect = c.hasRect && c.fetch == SIZE_MAX; if (src.pendHasRect) std::memcpy(src.pendRect, c.rect, sizeof c.rect);
+    TargetClear clear{c.flags, c.argb, c.clearDepth, c.hasRect && c.fetch == SIZE_MAX, {}};
+    if (clear.hasRect) std::copy_n(c.rect, 4, clear.rect.begin());
+    src.pendingClears.push_back(clear);
     // Limpeza de cor do alvo inteiro: o conteúdo mais novo volta a ser o do próprio alvo. Sem isso, depois de uma troca
     // de textura no Resolve (holder), o Resolve seguinte copiava a tela antiga em vez da limpa (logos sem o fundo branco).
-    const bool partial = src.pendHasRect && src.w && (c.rect[0] > 0 || c.rect[1] > 0 || c.rect[2] * s < src.w - 1 || c.rect[3] * s < src.h - 1);
+    const bool partial = clear.hasRect && src.w && (c.rect[0] > 0 || c.rect[1] > 0 || c.rect[2] * s < src.w - 1 || c.rect[3] * s < src.h - 1);
     if ((c.flags & 0x100) && !partial) { src.holder = 0; src.holderColorOnly = false; src.lastCopy = 0; }
   }
 }
@@ -2920,7 +2965,7 @@ struct DumpReader {
   std::string str() { uint64_t n = pod<uint64_t>(); if (n > size_t(end - p)) { ok = false; return {}; } std::string v(reinterpret_cast<const char*>(p), n); p += n; return v; }
   template<class T> std::vector<T> vec() { uint64_t n = pod<uint64_t>(); std::vector<T> v; if (n * sizeof(T) > size_t(end - p)) { ok = false; return v; } v.resize(n); if (n) raw(v.data(), n * sizeof(T)); return v; }
 };
-constexpr uint32_t kDumpMagic = 0x4E524432, kDumpMagicV1 = 0x4E524431;  // "NRD2" (v2: saídas do skinning com posição/direção)
+constexpr uint32_t kDumpMagic = 0x4E524433, kDumpMagicV2 = 0x4E524432, kDumpMagicV1 = 0x4E524431;  // NRD3 adds the original depth clear value.
 std::set<uint32_t> g_dumpPages;
 bool g_dumpDone = false;
 bool FrameDumpWanted(const Frame& work) {
@@ -2977,7 +3022,7 @@ void EndDump(const Frame& work) {
     for (uint32_t i = 0; i < kMaxInputs; ++i) w.pod(uint64_t(c.vertexData[i] ? c.vertexData[i]->serial : 0));
     w.pod(uint64_t(c.indexData ? c.indexData->serial : 0));
     w.pod(c.indexAddress); w.raw(c.streamInputs, sizeof c.streamInputs); w.pod(c.streamIndices); w.pod(c.residentInputs); w.pod(c.residentIndices);
-    w.pod(c.inputCount); w.pod(c.vertexCount); w.pod(c.indexCount); w.pod(c.flags); w.pod(c.argb); w.raw(c.rect, sizeof c.rect); w.pod(c.hasRect);
+    w.pod(c.inputCount); w.pod(c.vertexCount); w.pod(c.indexCount); w.pod(c.flags); w.pod(c.argb); w.pod(c.clearDepth); w.raw(c.rect, sizeof c.rect); w.pod(c.hasRect);
     w.pod(c.up); w.pod(c.prim); w.pod(c.mode); w.pod(c.skinJob); w.pod(c.level);
   }
   w.pod(uint64_t(work.skinJobs.size()));
@@ -2999,8 +3044,8 @@ bool LoadFrameDump(const char* path, Frame& frame) {
   static std::vector<uint8_t> data; data.resize(size_t(n)); if (std::fread(data.data(), 1, data.size(), f) != data.size()) { std::fclose(f); return false; } std::fclose(f);
   DumpReader r; r.p = data.data(); r.end = data.data() + data.size();
   uint32_t magic = r.pod<uint32_t>();
-  if (magic != kDumpMagic && magic != kDumpMagicV1) return false;
-  const bool v2 = magic == kDumpMagic;
+  if (magic != kDumpMagic && magic != kDumpMagicV2 && magic != kDumpMagicV1) return false;
+  const bool v2 = magic != kDumpMagicV1;
   g_config.renderWidth = r.pod<int>(); g_config.renderHeight = r.pod<int>();
   std::map<uint64_t, const GuestShader*> shaders;
   for (uint64_t k = 0, ns = r.pod<uint64_t>(); k < ns && r.ok; ++k) {
@@ -3028,7 +3073,9 @@ bool LoadFrameDump(const char* path, Frame& frame) {
     for (uint32_t i = 0; i < kMaxInputs; ++i) { uint64_t sr = r.pod<uint64_t>(); if (sr) c.vertexData[i] = payloads[sr]; }
     { uint64_t sr = r.pod<uint64_t>(); if (sr) c.indexData = payloads[sr]; }
     c.indexAddress = r.pod<uint64_t>(); r.raw(c.streamInputs, sizeof c.streamInputs); c.streamIndices = r.pod<size_t>(); c.residentInputs = r.pod<uint32_t>(); c.residentIndices = r.pod<bool>();
-    c.inputCount = r.pod<uint32_t>(); c.vertexCount = r.pod<uint32_t>(); c.indexCount = r.pod<uint32_t>(); c.flags = r.pod<uint32_t>(); c.argb = r.pod<uint32_t>(); r.raw(c.rect, sizeof c.rect); c.hasRect = r.pod<bool>();
+    c.inputCount = r.pod<uint32_t>(); c.vertexCount = r.pod<uint32_t>(); c.indexCount = r.pod<uint32_t>(); c.flags = r.pod<uint32_t>(); c.argb = r.pod<uint32_t>();
+    if (magic == kDumpMagic) c.clearDepth = r.pod<float>();
+    r.raw(c.rect, sizeof c.rect); c.hasRect = r.pod<bool>();
     c.up = r.pod<bool>(); c.prim = r.pod<uint8_t>(); c.mode = r.pod<GLenum>(); c.skinJob = r.pod<int>(); c.level = r.pod<uint8_t>();
     frame.cmds.push_back(c);
   }
@@ -3047,7 +3094,7 @@ bool LoadFrameDump(const char* path, Frame& frame) {
 }
 uint32_t ReplayFrameCore(Frame& work) {
   g_mainTarget = 0;
-  for (auto& [k, t] : g_targets) t.pendClear = false;  // limpeza pendente não atravessa o quadro
+  for (auto& [k, t] : g_targets) t.pendingClears.clear();  // limpeza pendente não atravessa o quadro
   g_runIdx = 0;
   { static uint32_t n = 0; g_covFrame = (n++ & 7) == 0; }
   uint32_t frameDraws = 0;
@@ -3243,6 +3290,7 @@ void RenderThread() {
     g_lastFrameMs = std::chrono::duration<double, std::milli>(now - last).count();
     last = now;
     uint64_t n = ++g_frames;
+    TrimGuestTextures(n);
     // Janela de log: 120 quadros ou 5 s, o que vier primeiro (a 1 fps no 3D, 120 quadros misturavam tudo);
     // médias divididas pelo número real de quadros da janela.
     static Clock::time_point windowStart = Clock::now(); static uint64_t windowFirst = 0;
@@ -3304,7 +3352,7 @@ void RenderThread() {
                        g_lodHist[0] / double(W), g_lodHist[1] / double(W), g_lodHist[2] / double(W), g_lodHist[3] / double(W), g_lodHist[4] / double(W), g_lodHist[5] / double(W), g_lodHist[6] / double(W), g_lodHist[7] / double(W), g_lodCulledIdx / double(W));
           for (auto& h : g_lodHist) h = 0; g_lodCulledIdx = 0;
         }
-        { uint64_t ph[7]; for (int k = 0; k < 7; ++k) ph[k] = g_recPhaseNs[k].exchange(0);
+        if (CaptureProfile()) { uint64_t ph[7]; for (int k = 0; k < 7; ++k) ph[k] = g_recPhaseNs[k].exchange(0);
           double u = up ? up * 1e6 : 1.0;
           static uint64_t lastHits = 0, lastMisses = 0, lastConv = 0;
           uint64_t h = g_bufferSnapshots.hits.load(), m = g_bufferSnapshots.misses.load(), cv = g_bufferSnapshots.converted.load();
@@ -3313,9 +3361,9 @@ void RenderThread() {
                        ph[0] / u, ph[1] / u, ph[2] / u, ph[3] / u, ph[4] / u, ph[5] / u, ph[6] / u, rec / u, g_recordCpuNs.exchange(0) / u,
                        (h - lastHits) / upd, (m - lastMisses) / upd, g_bufferSnapshots.missChanged.exchange(0) / upd, g_bufferSnapshots.missNewKey.exchange(0) / upd, (cv - lastConv) / upd / 1024.0);
           lastHits = h; lastMisses = m; lastConv = cv; }
-        std::fprintf(stderr, "[nier-frameskip] updates/s %.1f desenhados/s %.1f pulados %llu maior rajada %llu; captura RecordDraw %.2f ms/update, triangulação em cache %llu acertos / %llu erros\n",
+        std::fprintf(stderr, "[nier-frameskip] updates/s %.1f desenhados/s %.1f pulados %llu maior rajada %llu; triangulação em cache %llu acertos / %llu erros\n",
                      secs > 0 ? up / secs : 0.0, secs > 0 ? W / secs : 0.0, (unsigned long long)dr, (unsigned long long)g_fsMaxBurst.exchange(0),
-                     up ? rec / (up * 1e6) : 0.0, (unsigned long long)th, (unsigned long long)tm);
+                     (unsigned long long)th, (unsigned long long)tm);
       }
       if (GlProfile())
         std::fprintf(stderr, "[nier-perfil] ms/quadro: alvo+limpeza %.2f estado+programa+texturas %.2f buffers %.2f desenho %.2f resolve %.2f (%.1f/quadro, cópias pedidas %.1f feitas %.1f evitadas %.1f, alias %.1f, passes diretos %.1f com %.1f desenhos; binds de FBO %.1f, discards %.1f, alvos criados %u; por quadro: vec4 VC/PC %.0f, vec4 ossos %.0f, skinning CPU %.0f vtx em %.1f desenhos %.2f ms (no worker; espera da thread GL %.2f ms; conversões %.2f ms, %.1f misses, %.0f vtx), VS com índice dinâmico de uniforme %.1f desenhos / %.0f vtx / %.0f idx, índices %.0f, trocas de programa %.1f, programas ligados %llu) glFinish(GPU) %.2f\n",
@@ -3503,7 +3551,7 @@ const Config& Settings() { return g_config; }
 // C1-H3: cache de triangulação na thread de captura. Malhas estáticas mandam o mesmo IB todo quadro: a chave é
 // (endereço físico, contagem, 16/32 bits, primitiva) e a validação é memcmp dos bytes brutos (muito mais barato que
 // trocar bytes + triangular ~550 mil índices/quadro no A53). NIER_NO_TRI_CACHE=1 desliga (A/B).
-struct TriCacheEntry { std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
+struct TriCacheEntry { uint64_t used = 0; std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
 std::unordered_map<uint64_t, TriCacheEntry> g_triCache;
 // C1-H4: inicia o skinning do desenho recém-gravado (thread do jogo). st = estado copiado deste comando.
 uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = 1469598103934665603ull) {
@@ -3554,13 +3602,28 @@ void StartSkinJob(Cmd& c, const uint8_t* st) {
 // Parede e CPU da própria thread: diferença grande = thread do jogo preemptada (núcleos disputados), não custo do código.
 inline uint64_t ThreadCpuNs() { timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts); return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec); }
 struct RecordTimer {
-  Clock::time_point t0 = Clock::now(); uint64_t c0 = ThreadCpuNs();
-  ~RecordTimer() { g_recordNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count()); g_recordCpuNs += ThreadCpuNs() - c0; }
+  bool enabled = CaptureProfile();
+  Clock::time_point start{}, phase{};
+  uint64_t cpu = 0;
+  RecordTimer() {
+    if (!enabled) return;
+    phase = start = Clock::now();
+    cpu = ThreadCpuNs();
+  }
+  void Mark(int index) {
+    if (!enabled) return;
+    auto now = Clock::now();
+    g_recPhaseNs[index] += std::chrono::duration_cast<std::chrono::nanoseconds>(now - phase).count();
+    phase = now;
+  }
+  ~RecordTimer() {
+    if (!enabled) return;
+    g_recordNs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+    g_recordCpuNs += ThreadCpuNs() - cpu;
+  }
 };
 void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32_t startIndex, uint32_t count, bool indexed) {
   RecordTimer recordTimer;
-  auto ph = Clock::now();
-  auto mark = [&](int k) { auto t = Clock::now(); g_recPhaseNs[k] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t - ph).count()); ph = t; };
   static uint64_t calls = 0;
   if (++calls % 5000 == 0)
     std::fprintf(stderr, "[nier-jogo] %llu desenhos gravados; quadro atual %zu comandos %zu MB; apresentados %llu\n", (unsigned long long)calls,
@@ -3570,11 +3633,11 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   const uint8_t* state = Virtual(device + kStateBegin, kStateSize);
   if (!state || !count) return;
   Cmd c{Kind::Draw};
-  mark(6);
+  recordTimer.Mark(6);
   if (!PrepareShaders(c, device)) return;
-  mark(0);
+  recordTimer.Mark(0);
   c.state = Append(g_building, state, kStateSize);
-  mark(1);
+  recordTimer.Mark(1);
   const uint8_t* copy = g_building.blob.data() + c.state;
   g_srcIndices.clear();
   int64_t first = 0;
@@ -3595,6 +3658,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
     uint64_t triKey = (c.indexAddress * 0x9E3779B97F4A7C15ull) ^ (uint64_t(count) << 8) ^ (uint64_t(primitive) << 1) ^ uint64_t(is32);
     if (!noTriCache) {
       auto hit = g_triCache.find(triKey);
+      if (hit != g_triCache.end()) hit->second.used = g_bufferRecordingFrame;
       if (hit != g_triCache.end() && hit->second.raw.size() == size_t(count) * bytes && std::memcmp(hit->second.raw.data(), src, hit->second.raw.size()) == 0) {
         ++g_triHits;
         triCached = &hit->second.tri; g_triMode = hit->second.mode;
@@ -3628,6 +3692,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
       if (g_triCache.size() > 8192) g_triCache.clear();
       uint64_t triKey = (c.indexAddress * 0x9E3779B97F4A7C15ull) ^ (uint64_t(count) << 8) ^ (uint64_t(primitive) << 1) ^ uint64_t(is32);
       auto& e = g_triCache[triKey];
+      e.used = g_bufferRecordingFrame;
       e.raw.assign(src, src + size_t(count) * bytes); e.tri = g_triIndices; e.lo = lo; e.hi = hi; e.mode = g_triMode;
       ++g_triMisses;
     }
@@ -3648,9 +3713,9 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
                  (unsigned long long)c.vs->key, int(c.vs->ok), int(c.ps->ok));
     for (const auto& in : c.vs->inputs) std::fprintf(stderr, "[nier-3d]   slot %u fmt %u off %u stride %u\n", in.slot, in.format, in.offset, in.stride);
   }
-  mark(2);
+  recordTimer.Mark(2);
   if (!SnapshotInputs(c, copy, first, vertices, nullptr, 0)) return;
-  mark(3);
+  recordTimer.Mark(3);
   TraceDraw(c, g_building.blob.data() + c.state, primitive, count, indexed);
   c.indexCount = uint32_t(tri.size());
   c.prim = uint8_t(primitive);
@@ -3660,9 +3725,9 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
     c.indexData = g_bufferSnapshots.Indices(c.indexAddress, tri.data(), c.indexCount, g_bufferRecordingFrame);
     g_building.bufferBytes += c.indexData->raw.size() + c.indexData->bytes.size();
   }
-  mark(4);
+  recordTimer.Mark(4);
   StartSkinJob(c, g_building.blob.data() + c.state);
-  mark(5);
+  recordTimer.Mark(5);
   g_recordedBytes = g_building.blob.size();
   g_building.cmds.push_back(c);
 }
@@ -3713,13 +3778,13 @@ void RecordDrawUPImpl(uint32_t device, uint32_t primitive, uint32_t vertexCount,
 
 }  // namespace
 
-void RecordResolve(uint32_t device, uint32_t flags, const int32_t* rect, uint32_t destTexture, uint32_t clearColorArgb, uint32_t level) {
+void RecordResolve(uint32_t device, uint32_t flags, const int32_t* rect, uint32_t destTexture, uint32_t clearColorArgb, uint32_t level, float clearDepth) {
   FlushPendingUP();
   const uint8_t* state = Virtual(device + kStateBegin, kStateSize);
   if (!state) return;
   if ((flags & 4) && !destTexture && !(flags & 0x300)) return;  // D3DRESOLVE_DEPTHSTENCIL = 4 sem destino nem limpeza
   Cmd c{Kind::Resolve};
-  c.flags = flags; c.argb = clearColorArgb; c.level = uint8_t(level < 16 ? level : 0);
+  c.flags = flags; c.argb = clearColorArgb; c.clearDepth = clearDepth; c.level = uint8_t(level < 16 ? level : 0);
   if (rect) { std::memcpy(c.rect, rect, sizeof c.rect); c.hasRect = true; }
   c.state = Append(g_building, state, kStateSize);
   if (destTexture) {
@@ -3753,14 +3818,22 @@ void RecordResolve(uint32_t device, uint32_t flags, const int32_t* rect, uint32_
 
 // ClearF(dev, flags, rect*, cor RGBA*, Z, stencil) do jogo: vira um comando de limpeza (mesmo caminho do Resolve com
 // limpeza, sem destino). Bandeiras do XDK 360: 0xF = alvos de cor, 0x10 = Z, 0x20 = stencil (ignorado).
-void RecordClear(uint32_t device, uint32_t flags, const int32_t* rect, uint32_t argb) {
+void RecordClear(uint32_t device, uint32_t flags, const int32_t* rect, uint32_t argb, float clearDepth) {
   uint32_t f = ((flags & 0xF) ? 0x100u : 0u) | ((flags & 0x10) ? 0x200u : 0u);  // stencil sozinho (0x20): o renderer não usa stencil
   static int logged = 0;
   if (logged < 400 && std::getenv("NIER_TRACE_CLEAR") && (argb & 0xFFFFFF)) { ++logged; std::fprintf(stderr, "[nier-clear] quadro %llu flags %08X cor %08X rect %s\n", (unsigned long long)g_frames.load(), flags, argb, rect ? "sim" : "não"); }
   if (!f) return;
-  RecordResolve(device, f, rect, 0, argb, 0);
+  RecordResolve(device, f, rect, 0, argb, 0, clearDepth);
 }
-void RecordPresentInterval(uint32_t interval) { g_interval = interval; }
+void RecordPresentInterval(uint32_t state) {
+  // XDK 9328 maps render state 94 to the packet interval at 0x8257A7EC.
+  switch (state) {
+    case 0: case 1: g_interval = 1; break;
+    case 2: g_interval = 2; break;
+    case 4: g_interval = 3; break;
+    default: g_interval = 0; break;
+  }
+}
 
 void DriveTestInput(uint64_t frame);  // test_input.cpp
 
@@ -3773,6 +3846,9 @@ void Present() {
     std::fprintf(stderr, "[nier-trace] cena 3D no quadro %llu; rastro no quadro %lld\n", (unsigned long long)g_presented.load(), g_traceFrame.load());
   }
   ++g_bufferRecordingFrame;
+  if (g_bufferRecordingFrame % 60 == 0) {
+    std::erase_if(g_triCache, [](const auto& entry) { return g_bufferRecordingFrame - entry.second.used > 120; });
+  }
   DriveTestInput(++g_presented);
   ++g_fsUpdates;
   static int fsMode = [] {  // 0 = auto
