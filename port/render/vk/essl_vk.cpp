@@ -75,6 +75,8 @@ void ReplaceWord(std::string& s, const std::string& from, const std::string& to)
   }
 }
 
+bool PsHighp() { static bool on = std::getenv("NXGL_PS_HIGHP") != nullptr; return on; }  // A/B: PS em highp (antigo)
+
 }  // namespace
 
 const UniformSlot* Converted::Find(const char* name) const {
@@ -100,7 +102,8 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
         uint32_t slot = d.name.size() > 1 && d.name[0] == 'T' ? uint32_t(std::strtoul(d.name.c_str() + 1, nullptr, 10)) : 31;
         out.samplerMask |= 1u << (slot & 31);
         // VS e PS compartilham o set 1: no VS o slot sobe 32 (fetch de vértice é outro banco no Xenos)
-        body << "layout(set = 1, binding = " << (vs ? slot + 32 : slot) << ") uniform highp " << d.type << " " << d.name << ";\n";
+        // PS: precisão padrão do shader (mediump, como no GLES2): um operando highp promove a conta inteira para FP32
+        body << "layout(set = 1, binding = " << (vs ? slot + 32 : slot) << ") uniform " << (vs || PsHighp() ? "highp " : "") << d.type << " " << d.name << ";\n";
       } else {
         blockDecls.push_back(d);
       }
@@ -154,7 +157,7 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
     } else {
       offset += comps == 3 ? 12 : 4 * comps;
     }
-    block << "    " << (d.count ? "highp " : "") << d.type << " " << d.name;
+    block << "    " << (d.count && (vs || PsHighp()) ? "highp " : "") << d.type << " " << d.name;
     if (d.count) block << "[" << d.count << "]";
     block << ";\n";
   }
