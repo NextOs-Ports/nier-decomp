@@ -377,7 +377,7 @@ void DestroyTexImage(GTex& t) {
 uint32_t BytesPerTexel(VkFormat f) {
   switch (f) {
     case VK_FORMAT_R8_UNORM: return 1;
-    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R5G6B5_UNORM_PACK16: return 2;
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_R16_UNORM: return 2;
     default: return 4;
   }
 }
@@ -478,6 +478,7 @@ bool ConvertUpload(GLenum format, GLenum type, uint32_t w, uint32_t h, const voi
   if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) { vf = VK_FORMAT_R8G8B8A8_UNORM; srcBpp = 4; }
   else if (format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) { vf = VK_FORMAT_R5G6B5_UNORM_PACK16; srcBpp = 2; }
   else if (format == GL_RGB && type == GL_UNSIGNED_BYTE) { vf = VK_FORMAT_R8G8B8A8_UNORM; srcBpp = 3; }
+  else if (format == GL_LUMINANCE && type == GL_UNSIGNED_SHORT) { vf = VK_FORMAT_R16_UNORM; srcBpp = 2; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE}; }  // tabelas 1D de 16 bits
   else if (format == GL_LUMINANCE) { vf = VK_FORMAT_R8_UNORM; srcBpp = 1; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE}; }
   else if (format == GL_LUMINANCE_ALPHA) { vf = VK_FORMAT_R8G8_UNORM; srcBpp = 2; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G}; }
   else if (format == GL_ALPHA) { vf = VK_FORMAT_R8_UNORM; srcBpp = 1; swz = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R}; }

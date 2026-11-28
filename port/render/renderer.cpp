@@ -728,6 +728,7 @@ struct Program {
   bool vcSeq = false, pcSeq = false;  // VC[i] está em vc + i (confirmado no link): permite enviar faixas
   std::vector<int8_t> lastBools;      // -1 = nunca enviado
   int lastAlphaFunc = -2; float lastAlphaRef = -1e30f;
+  int lutUnit = -1; GLint lutLoc = -1; float lutLast[2] = {-1.f, -1.f};  // composição com curva de tom em tabela (CompLut)
   std::vector<std::pair<float, float>> lastSizes;
   // Textura no VS (paleta de ossos 1024x1 float4): janela de texels em uniformes VT<t>[k], VT<t>_p = (largura, base)
   struct Vtf { int slot; GLint loc, params; int k; };
@@ -903,6 +904,40 @@ std::string RelSkinSource(const std::string& src, int base) {
   out.append(src, last, std::string::npos);
   return out;
 }
+// Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
+// primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
+constexpr uint64_t kCompositionPs = 0x7103C46AF19A86E9ull;
+bool CompLutOn() {
+#ifdef NIER_RENDER_VULKAN
+  static const bool on = std::getenv("NIER_NO_COMP_LUT") == nullptr;
+#else
+  static const bool on = false;
+#endif
+  return on;
+}
+GLuint g_compLut = 0; float g_compLutParams[5] = {0, 0, 0, 0, 0}; float g_compLutScale = 1.0f;
+constexpr int kCompLutN = 2048;
+void UpdateCompLut(const float prm[5]) {  // eBaixo, eAlto, desvio, soma, limiar
+  if (g_compLut && !std::memcmp(prm, g_compLutParams, sizeof g_compLutParams)) return;
+  std::memcpy(g_compLutParams, prm, sizeof g_compLutParams);
+  auto f = [&](double c) { return c < double(prm[4]) ? std::pow(std::fabs(c), double(prm[0])) : std::pow(std::fabs(c + double(prm[2])), double(prm[1])) + double(prm[3]); };
+  double hi = 1.0; while (hi < 32.0 && !(f(hi) >= 1.0)) hi *= 2.0;
+  if (f(hi) >= 1.0) { double lo = 0.0; for (int i = 0; i < 40; ++i) { double mid = 0.5 * (lo + hi); if (f(mid) >= 1.0) hi = mid; else lo = mid; } }
+  hi = std::clamp(hi, 1e-3, 32.0);
+  static std::vector<uint16_t> px; px.resize(kCompLutN);
+  for (int i = 0; i < kCompLutN; ++i) { double v = f(double(i) / double(kCompLutN - 1) * hi); px[i] = uint16_t(std::lround(std::clamp(std::isfinite(v) ? v : 0.0, 0.0, 1.0) * 65535.0)); }
+  g_compLutScale = float(1.0 / hi);
+  if (!g_compLut) glGenTextures(1, &g_compLut);
+  ActiveUnit(15);
+  glBindTexture(GL_TEXTURE_2D, g_compLut); g_gl.tex[15] = g_compLut;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, kCompLutN, 1, 0, GL_LUMINANCE, GL_UNSIGNED_SHORT, px.data());
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
 Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = false, bool alphaTest = true, int skinConst = 0, int relBase = -1, uint64_t gammaChannels = 0, uint32_t hdrChannels = 0, bool noDiscard = false) {
   ProgramKey key{(vs->key * 0x9E3779B97F4A7C15ull ^ ps->key) + (flat ? 1 : 0) + (alphaTest ? 0 : 2) + (uint64_t(skinConst) << 3) + (relBase >= 0 ? 4 : 0) + (noDiscard ? (1ull << 62) : 0), gammaChannels, hdrChannels};
   auto it = g_programs.find(key);
@@ -916,6 +951,25 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   static const char* flatPs = "#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? ps->source : StripAlphaTest(ps->source), ps->textureMask, gammaChannels),ps->textureMask,hdrChannels));
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
+  const bool compLut = CompLutOn() && ps->key == kCompositionPs && !flat;
+  if (compLut) {
+    // Composição final (bloom + exposição + curva de tom de duas faixas): as 6 potências por pixel da curva viram 3
+    // leituras de uma tabela 1D (T15, gerada das constantes PC[1]/PC[2] do desenho). 5,6 -> 3,1 ciclos na Mali-G31.
+    const size_t m = psSource.find("void main()");
+    if (m != std::string::npos) psSource = psSource.substr(0, m) +
+        "uniform sampler2D T15;\nuniform vec2 nx_lut;\n"
+        "void main()\n{\n"
+        "    vec2 uv = v0.xy;\n"
+        "    vec4 t1 = nx_sample1(uv);\n"
+        "    vec4 sc = nx_sample0(uv);\n"
+        "    vec3 S = sc.xyz * (sc.w * -31.0 + 32.0);\n"
+        "    vec3 B = t1.xyz * (t1.w * -31.0 + 32.0);\n"
+        "    float L = dot(B, vec3(0.298911989, 0.586610973, 0.114478));\n"
+        "    float k = clamp(exp2(log2(abs(L)) * PC[0].z), 0.0, 1.0);\n"
+        "    highp vec3 C = ((B * PC[0].y - S) * (k * PC[0].x) + S) * nx_lut.x + nx_lut.y;\n"
+        "    color0 = vec4(texture2D(T15, vec2(C.x, 0.5)).x, texture2D(T15, vec2(C.y, 0.5)).x, texture2D(T15, vec2(C.z, 0.5)).x, sc.w);\n"
+        "}\n";
+  }
   std::vector<std::pair<int, int>> vtfSlots;
   static bool noVtf = std::getenv("NIER_NO_VTF") != nullptr;  // A/B na Mali: textura no VS devolve 0 (sem índice dinâmico de uniformes)
   std::string vsBase = relBase >= 0 ? RelSkinSource(vs->source, relBase) : vs->source;
@@ -982,6 +1036,11 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
       p.samplers.push_back({t, glGetUniformLocation(p.id, ("nx_size" + n).c_str())});
       ++unit;
     }
+  if (compLut) {
+    p.lutLoc = glGetUniformLocation(p.id, "nx_lut");
+    GLint t15 = glGetUniformLocation(p.id, "T15");
+    if (t15 >= 0 && p.lutLoc >= 0) { p.lutUnit = unit; glUniform1i(t15, unit); }
+  }
   p.hdr.resize(p.samplers.size());
   for(size_t i=0;i<p.samplers.size();++i)if(hdrChannels&(1u<<i)){
     std::string n=std::to_string(p.samplers[i].first);
@@ -1857,7 +1916,7 @@ void CreateHalfComposite() {
 std::vector<size_t> g_halfDeferred;
 // Lote = desenhos suaves seguidos (com os "over" sem profundidade no meio). Cada lote do quadro tem uma etiqueta de
 // cobertura (consulta de oclusão no nxgl); a meia resolução só compensa com muita área (composição + recarga do
-// alvo ~1,4 ms na Mali-G31): liga com mais de 5 telas de pixels, desliga abaixo de 3,5 (histerese).
+// alvo ~1,4 ms na Mali-G31; a mistura em tela cheia mediu ~3 ms por tela no .132): liga com mais de 1,2 tela de pixels, desliga abaixo de 3,5 (histerese).
 struct HalfRun { bool half = false; };
 HalfRun g_halfRuns[16];
 bool g_runOpen = false, g_runHalf = false; int g_runIdx = 0; uint64_t g_runKey = 0;
@@ -1949,8 +2008,8 @@ void RunOpen(uint64_t key) {
   if (cov >= 0) {
     const double area = double(Scale() * 1280.0f) * double(Scale() * 720.0f);
     const double full = r.half ? double(cov) * 4.0 : double(cov);  // medida no alvo de 1/2 x 1/2
-    static const double on = std::getenv("NIER_HALF_ON") ? std::atof(std::getenv("NIER_HALF_ON")) : 5.0;
-    static const double off = std::getenv("NIER_HALF_OFF") ? std::atof(std::getenv("NIER_HALF_OFF")) : 3.5;
+    static const double on = std::getenv("NIER_HALF_ON") ? std::atof(std::getenv("NIER_HALF_ON")) : 1.2;  // medido no .132: mistura em tela cheia ~3 ms por tela de pixels; meia = 0,75 + ~1,4 fixo
+    static const double off = std::getenv("NIER_HALF_OFF") ? std::atof(std::getenv("NIER_HALF_OFF")) : 0.8;
     r.half = r.half ? full > off * area : full > on * area;
     static const bool dbg = std::getenv("NIER_HALF_DEBUG") != nullptr;
     if (dbg) { static int n = 0; if (n++ % 30 == 0) std::fprintf(stderr, "[nier-meia] lote %d: cobertura %.0f px (%.2f telas) -> %s\n", k, full, full / area, r.half ? "meia" : "cheia"); }
@@ -2080,6 +2139,14 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if (p->lastSizes[unit] != sz) { p->lastSizes[unit] = sz; glUniform2f(sizeLoc, sz.first, sz.second); }
     }
     ++unit;
+  }
+  if (p->lutUnit >= 0 && c.ps->constMap.size() >= 3) {
+    const uint8_t* pc1 = Field(state, kPixelConstants + 16 * c.ps->constMap[1]); const uint8_t* pc2 = Field(state, kPixelConstants + 16 * c.ps->constMap[2]);
+    const float prm[5] = {BEF(pc1), BEF(pc1 + 4), BEF(pc1 + 8), BEF(pc1 + 12), BEF(pc2)};
+    UpdateCompLut(prm);
+    BindTexture(p->lutUnit, g_compLut);
+    const float sc = g_compLutScale * float(kCompLutN - 1) / float(kCompLutN), off = 0.5f / float(kCompLutN);
+    if (p->lutLast[0] != sc || p->lutLast[1] != off) { p->lutLast[0] = sc; p->lutLast[1] = off; glUniform2f(p->lutLoc, sc, off); }
   }
   auto t2 = Clock::now();
   g_pState += Ms(t1, t2);
@@ -2871,6 +2938,7 @@ uint32_t ReplayFrameCore(Frame& work) {
         const uint8_t* stt = work.blob.data() + c.state;
         std::fprintf(stderr, "[nier-trace-ps] ps %016llX desenho %u classe %u up %d idx %u colorControl %08X blend %08X depth %08X redirect %016llX\n", (unsigned long long)c.ps->key, frameDraws + 1, cls, int(c.up), c.indexCount,
                      BE32(Field(stt, kColorControl)), BE32(Field(stt, kBlendControl)), BE32(Field(stt, kDepthControl)), (unsigned long long)g_redirects[i].key);
+        for (size_t k = 0; k < c.ps->constMap.size() && k < 4; ++k) { const uint8_t* pc = Field(stt, kPixelConstants + 16 * c.ps->constMap[k]); std::fprintf(stderr, "[nier-trace-ps]   PC[%zu] = %.6g %.6g %.6g %.6g\n", k, BEF(pc), BEF(pc + 4), BEF(pc + 8), BEF(pc + 12)); }
       }
       if (traceDraw && int(frameDraws) + 1 == traceDraw) {
         const uint8_t* stt = work.blob.data() + c.state;
