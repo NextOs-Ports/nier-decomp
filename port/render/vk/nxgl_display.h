@@ -18,6 +18,7 @@ uint32_t Height();
 VkImage Next(uint32_t& index);                   // próximo buffer de tela livre (espera a troca se preciso)
 void Present(uint32_t index);                    // depois do envio do quadro: troca de tela na thread própria
 void Restore();                                  // devolve a tela do menu
+void SetInterval(int vblanks);                   // vblanks por quadro pedidos pelo jogo (ritmo da troca)
 #else
 inline bool Wanted() { return false; }
 inline void Acquire() {}
@@ -29,5 +30,6 @@ inline uint32_t Height() { return 0; }
 inline VkImage Next(uint32_t&) { return VK_NULL_HANDLE; }
 inline void Present(uint32_t) {}
 inline void Restore() {}
+inline void SetInterval(int) {}
 #endif
 }  // namespace nxgl::display

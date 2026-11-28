@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -101,8 +103,19 @@ double g_statStart = 0, g_flipTime = 0;
 
 double Now() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return double(ts.tv_sec) + ts.tv_nsec * 1e-9; }
 
+std::atomic<int> g_interval{1};  // vblanks por quadro pedidos pelo jogo (1 = 60 qps, 2 = 30 qps)
+double g_lastFlipEnd = 0;
+
 void DoFlip(uint32_t i) {
   vkWaitForFences(g_dev, 1, &g_buf[i].done, VK_TRUE, 2000000000ull);
+  // Ritmo: nunca trocar antes do intervalo do jogo desde a última troca (sem isso um quadro adiantado saía no vblank
+  // seguinte: 17 ms depois de um de 50 ms = tranco). Dorme até perto do vblank certo; o SetPlane espera o vblank.
+  static const bool noPacing = std::getenv("NXGL_NO_PACING") != nullptr;
+  if (!noPacing && g_lastFlipEnd > 0) {
+    const double minGap = g_interval.load() / 60.0 - 0.006;
+    const double wait = g_lastFlipEnd + minGap - Now();
+    if (wait > 0) { timespec ts{time_t(wait), long((wait - double(time_t(wait))) * 1e9)}; nanosleep(&ts, nullptr); }
+  }
   double t0 = Now();
   if (!g_statStart) g_statStart = t0;
   static const bool headless = std::getenv("NXVK_HEADLESS") && std::getenv("NXVK_HEADLESS")[0] == '1';
@@ -115,6 +128,7 @@ void DoFlip(uint32_t i) {
     static bool said = false; if (!said) { said = true; std::fprintf(stderr, "[nxgl-tela] drmModeSetPlane: %s\n", std::strerror(errno)); }
   }
   double t1 = Now();
+  g_lastFlipEnd = t1;
   ++g_frames; ++g_statFrames; g_flipTime += t1 - t0;
   // travadinhas: intervalo entre trocas de tela (a 30 qps o normal é 33 ms; > 50 ms = quadro perdido que se nota)
   static double lastFlip = 0, worst = 0; static unsigned hitches = 0, big = 0;
@@ -259,6 +273,7 @@ bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue, uint32_t w, uint32_t 
 }
 
 bool Active() { return g_active; }
+void SetInterval(int vblanks) { g_interval.store(std::clamp(vblanks, 1, 4)); }
 uint32_t Width() { return g_w; }
 uint32_t Height() { return g_h; }
 

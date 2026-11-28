@@ -2727,6 +2727,9 @@ void RenderThread() {
     auto tp = Clock::now();
     g_replayMs += std::chrono::duration<double, std::milli>(tp - tr).count();
     for (auto& [k, t] : g_targets) if (t.clearedFrame == g_frames.load()) DiscardDepth(t.fbo, t.depth);
+#ifdef NIER_RENDER_VULKAN
+    nxgl::SetSwapInterval(work.presentInterval ? int(work.presentInterval) : 1);
+#endif
     PresentToWindow();
     InvalidateGl();
     g_depthKeep.clear();  // apresentação (e auditoria opt-in) mexem no estado fora do cache

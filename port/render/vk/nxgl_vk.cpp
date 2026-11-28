@@ -1553,6 +1553,7 @@ bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
 }  // namespace gamma
 
 namespace nxgl {
+void SetSwapInterval(int vblanks) { nxgl::display::SetInterval(vblanks); }
 GLuint GammaTexture(GLuint src, uint32_t mask) {
   static const bool off = Env("NXGL_GAMMA_SHADER");  // A/B: gama no shader, como no GLES2
   if (off || !mask || !V.ready || !gamma::Init()) return 0;
