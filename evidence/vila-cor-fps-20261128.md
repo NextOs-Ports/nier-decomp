@@ -29,3 +29,5 @@ O executável instalado tem SHA-256 `ac23814b58b1e3dcf83806189a48143989a66fe07d2
 
 
 O executável instalado também abriu a cinemática nevada do prólogo em um perfil novo. Na rodada final da vila o log confirmou a leitura de dez níveis para uma textura BC3 de 1024×1024 e de nove níveis para materiais de 512×512. Nenhum desenho foi registrado como descartado por formato ou faixa de vértices nessa rodada. Há provas de caminhada em dois ângulos, salto e ataque. A validação não cobre todas as áreas do jogo.
+
+Na abertura pelo atalho do frontend, o wrapper iniciou o ELF instalado, o buffer de apresentação entregou três capturas e o menu voltou após a saída. Nas amostras da partida, o pico registrado pelo contador da Mali foi de 625,1 MiB antes e 531,6 MiB depois. O pico de swap do processo foi de 164,3 e 36,6 MiB, respectivamente. Esses picos são observações da rodada, não somas de consumo de CPU e GPU. O perfil separado do binário instalado coletou 6.904 amostras. A consulta de colisão espacial em `0x825C3C20` respondeu por 350 delas e foi a maior rotina guest individual nesta cena.
