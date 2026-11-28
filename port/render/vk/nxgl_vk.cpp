@@ -1099,6 +1099,7 @@ void FlushPass() {
   VkAttachmentStoreOp ds = P.depthDiscard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
   VkFormat cf = color ? color->fmt : VK_FORMAT_UNDEFINED, df = depth ? depth->fmt : VK_FORMAT_UNDEFINED;
   VkRenderPass rp = GetRenderPass(cf, df, cl, dl, ds, P.colorGeneral, P.depthGeneral);
+  if (std::getenv("NXGL_PASS_INFO")) { static uint64_t n = 0; if (++n > 200 && n < 260) std::fprintf(stderr, "[nxgl-passe-info] #%u %ux%u cor fmt %d carga %d | prof fmt %d carga %d grava %d | desenhos %zu geral %d/%d\n", g_passInFrame, P.w, P.h, int(cf), int(cl), int(df), int(dl), int(ds), P.ops.size(), int(P.colorGeneral), int(P.depthGeneral)); }
   VkRenderPass compat = GetRenderPass(cf, df, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
   VkImageView views[2]; uint32_t nv = 0;
   if (color) views[nv++] = LevelView(*color, P.colorLevel);
