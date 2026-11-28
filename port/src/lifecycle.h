@@ -3,6 +3,7 @@
 #include <mutex>
 #include <cstdio>
 #include <unordered_map>
+extern "C" void nxgl_restore_display() __attribute__((weak));  // definido pelo nxgl no build Vulkan
 
 // SDL events are observed without taking input away from the runtime.
 class NierLifecycle {
@@ -34,6 +35,8 @@ class NierLifecycle {
     }
     if (quit) {
       std::fprintf(stderr, "NIER_INPUT SELECT_START joystick=%u immediate quit\n", event->gbutton.which);
+      // Aquário (Vulkan/nxgl): devolve a tela do menu já aqui; a saída do runtime não passa pelo atexit da ponte
+      if (nxgl_restore_display) nxgl_restore_display();
       SDL_Event close{};
       close.type = SDL_EVENT_QUIT;
       SDL_PushEvent(&close);

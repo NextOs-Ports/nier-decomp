@@ -2028,3 +2028,6 @@ __eglMustCastToProperFunctionPointerType nxeglGetProcAddress(const char* name) {
 }
 
 }  // extern "C"
+
+// SELECT+START (port/src/lifecycle.h): devolve a tela do menu antes da saída imediata.
+extern "C" __attribute__((visibility("default"))) void nxgl_restore_display() { nxgl::display::Restore(); }
