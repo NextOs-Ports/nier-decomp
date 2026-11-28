@@ -383,6 +383,10 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   if (!std::getenv("NXGL_KEEP_DEPTH_DECODE")) ReplaceAll(src, "if(nx_depth", "if(false&&nx_depth");
   if (!vs && !std::getenv("NXGL_NO_EARLY_KILL")) EarlyKill(src);
   if (!vs && std::getenv("NXGL_AB_NOGAMMA")) ReplaceAll(src, "vec4 linear=nx_pwl_gamma(v);v.rgb=linear.rgb;", "");  // A/B: teto do custo da gama
+  // VS sempre em highp: o tradutor declara mediump no VS também; no GLES2 o VS da Mali roda em 32 bits de qualquer jeito,
+  // mas a Mali-G31 no Vulkan respeita o RelaxedPrecision — posição/ossos em 16 bits sumiam ou estouravam os personagens.
+  if (vs && !std::getenv("NXGL_VS_MEDIUMP")) ReplaceAll(src, "precision mediump float;", "precision highp float;");
+  if (vs && !std::getenv("NXGL_VS_MEDIUMP")) ReplaceAll(src, "precision mediump int;", "precision highp int;");
   if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor
     ReplaceAll(src, "precision mediump float;", std::string("precision ") + fp + " float;");
   }

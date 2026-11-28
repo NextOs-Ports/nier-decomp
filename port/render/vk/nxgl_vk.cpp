@@ -929,6 +929,40 @@ void EndFrame() {
       b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
       b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+      // NXGL_CAPTURE_DIR=<dir> (laboratório): o buffer de tela já pronto (exatamente o que a TV mostra), em PPM, a cada
+      // NXGL_CAPTURE_EVERY s (padrão 5). Buffer de leitura próprio; gravado quando o quadro termina na GPU.
+      if (const char* capDir = std::getenv("NXGL_CAPTURE_DIR")) {
+        static const int every = std::getenv("NXGL_CAPTURE_EVERY") ? std::max(1, std::atoi(std::getenv("NXGL_CAPTURE_EVERY"))) : 5;
+        static auto last = Clock::now() - std::chrono::seconds(every);
+        static VkBuffer capBuf = VK_NULL_HANDLE; static VmaAllocation capAlloc = VK_NULL_HANDLE; static uint8_t* capPtr = nullptr; static bool capBusy = false;
+        const uint32_t w = nxgl::display::Width(), h = nxgl::display::Height();
+        if (!capBuf) {
+          VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bci.size = VkDeviceSize(w) * h * 4; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+          VmaAllocationCreateInfo aci{}; aci.usage = VMA_MEMORY_USAGE_AUTO; aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+          VmaAllocationInfo inf{}; if (vmaCreateBuffer(V.vma, &bci, &aci, &capBuf, &capAlloc, &inf) == VK_SUCCESS) capPtr = static_cast<uint8_t*>(inf.pMappedData);
+        }
+        if (capPtr && !capBusy && Clock::now() - last >= std::chrono::seconds(every)) {
+          last = Clock::now(); capBusy = true;
+          VkMemoryBarrier mb0{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb0.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb0.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+          vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb0, 0, nullptr, 0, nullptr);
+          VkBufferImageCopy r{}; r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; r.imageExtent = {w, h, 1};
+          vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_GENERAL, capBuf, 1, &r);
+          VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+          vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+          static unsigned shot = 0; const unsigned n = shot++; std::string dir = capDir;
+          Cur().readbacks.push_back({capPtr, [w, h, n, dir](const uint8_t* px) {
+            vmaInvalidateAllocation(V.vma, capAlloc, 0, VK_WHOLE_SIZE);
+            char name[512]; std::snprintf(name, sizeof name, "%s/tela_%04u.ppm", dir.c_str(), n);
+            if (FILE* f = std::fopen(name, "wb")) {
+              std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+              std::vector<uint8_t> row(size_t(w) * 3);
+              for (uint32_t y = 0; y < h; ++y) { const uint8_t* q = px + size_t(y) * w * 4; for (uint32_t x = 0; x < w; ++x) { row[x * 3] = q[x * 4 + 2]; row[x * 3 + 1] = q[x * 4 + 1]; row[x * 3 + 2] = q[x * 4]; } std::fwrite(row.data(), 1, row.size(), f); }
+              std::fclose(f);
+            }
+            capBusy = false;
+          }});
+        }
+      }
       bb.useBatch = g_batch;
       scan = true;
     }
@@ -1407,9 +1441,9 @@ bool Init() {
   if ((fp.optimalTilingFeatures & need) != need) { g_fmt = VK_FORMAT_R16G16B16A16_SFLOAT; vkGetPhysicalDeviceFormatProperties(V.phys, g_fmt, &fp); if ((fp.optimalTilingFeatures & need) != need) return false; }
   const char* vs = "#version 310 es\nvoid main(){ vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
   const char* fs = "#version 310 es\nprecision highp float;\nlayout(set=0,binding=0) uniform highp sampler2D src;\n"
-                   "layout(push_constant) uniform M { uint mask; } m;\nlayout(location=0) out vec4 o;\n"
+                   "layout(push_constant) uniform M { uint mask; int level; } m;\nlayout(location=0) out vec4 o;\n"
                    "vec4 pwl(vec4 g){g=clamp(g,0.0,1.0);vec4 a=step(vec4(64.0/255.0),g),b=step(vec4(96.0/255.0),g),c=step(vec4(192.0/255.0),g);vec4 p=vec4(1.0)+a+2.0*b+4.0*c;vec4 v=g*(255.0*p)-64.0*a-192.0*b-768.0*c;return (v+floor(v*p*(1.0/1024.0)))*(1.0/1023.0);}\n"
-                   "void main(){ vec4 v = texelFetch(src, ivec2(gl_FragCoord.xy), 0); vec4 l = pwl(v); bvec4 s = bvec4((m.mask & 1u) != 0u, (m.mask & 2u) != 0u, (m.mask & 4u) != 0u, (m.mask & 8u) != 0u); o = vec4(s.x ? l.x : v.x, s.y ? l.y : v.y, s.z ? l.z : v.z, s.w ? l.w : v.w); }\n";
+                   "void main(){ vec4 v = texelFetch(src, ivec2(gl_FragCoord.xy), m.level); vec4 l = pwl(v); bvec4 s = bvec4((m.mask & 1u) != 0u, (m.mask & 2u) != 0u, (m.mask & 4u) != 0u, (m.mask & 8u) != 0u); o = vec4(s.x ? l.x : v.x, s.y ? l.y : v.y, s.z ? l.z : v.z, s.w ? l.w : v.w); }\n";
   std::vector<uint32_t> sv, sf; std::string log;
   if (!CompileSpirv(vs, false, sv, log) || !CompileSpirv(fs, true, sf, log)) { std::fprintf(stderr, "[nxgl-gama] shader: %s\n", log.c_str()); return false; }
   VkShaderModule mv, mf;
@@ -1419,7 +1453,7 @@ bool Init() {
   VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; dli.bindingCount = 1; dli.pBindings = &b;
   VKCHECK(vkCreateDescriptorSetLayout(V.dev, &dli, nullptr, &g_dsl));
-  VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+  VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8};
   VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pli.setLayoutCount = 1; pli.pSetLayouts = &g_dsl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
   VKCHECK(vkCreatePipelineLayout(V.dev, &pli, nullptr, &g_layout));
   VkAttachmentDescription a{}; a.format = g_fmt; a.samples = VK_SAMPLE_COUNT_1_BIT; a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1449,7 +1483,7 @@ bool Init() {
   gp.pMultisampleState = &ms; gp.pColorBlendState = &cb; gp.pDynamicState = &dy; gp.pDepthStencilState = &ds; gp.layout = g_layout; gp.renderPass = g_rp;
   VKCHECK(vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &gp, nullptr, &g_pipe));
   VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
-  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sci.maxLod = 0.25f;
+  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sci.maxLod = 16.0f;
   VKCHECK(vkCreateSampler(V.dev, &sci, nullptr, &g_nearest));
   VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048};
   VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; dpi.maxSets = 2048; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
@@ -1486,38 +1520,30 @@ bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
     dst.layout = VK_IMAGE_LAYOUT_UNDEFINED;
   }
   if (src.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) Barrier(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  VkImageView lv = LevelView(dst, 0);
-  VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO}; fci.renderPass = g_rp; fci.attachmentCount = 1; fci.pAttachments = &lv; fci.width = src.w; fci.height = src.h; fci.layers = 1;
-  VkFramebuffer fb; VKCHECK(vkCreateFramebuffer(V.dev, &fci, nullptr, &fb));
-  Cur().deletions.push_back([fb] { vkDestroyFramebuffer(V.dev, fb, nullptr); });
   VkDescriptorSet set; VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; dai.descriptorPool = g_pool; dai.descriptorSetCount = 1; dai.pSetLayouts = &g_dsl;
   if (vkAllocateDescriptorSets(V.dev, &dai, &set) != VK_SUCCESS) return false;
   Cur().deletions.push_back([set] { VkDescriptorSet s2 = set; vkFreeDescriptorSets(V.dev, g_pool, 1, &s2); });
   VkDescriptorImageInfo ii{g_nearest, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w.dstSet = set; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
   vkUpdateDescriptorSets(V.dev, 1, &w, 0, nullptr);
-  VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO}; bi.renderPass = g_rp; bi.framebuffer = fb; bi.renderArea = {{0, 0}, {src.w, src.h}};
-  vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe);
-  VkViewport vp{0, 0, float(src.w), float(src.h), 0, 1}; VkRect2D sc{{0, 0}, {src.w, src.h}};
-  vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
-  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_layout, 0, 1, &set, 0, nullptr);
-  vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &mask);
-  vkCmdDraw(cb, 3, 1, 0, 0);
-  vkCmdEndRenderPass(cb);
-  // níveis menores por redução (valores já lineares); nível 0 está em TRANSFER_SRC (finalLayout do passe)
-  for (uint32_t l = 1; l < dst.levels; ++l) {
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = dst.img;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, l, 1, 0, 1};
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    VkImageBlit bl{};
-    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1}; bl.srcOffsets[1] = {int32_t(std::max(1u, src.w >> (l - 1))), int32_t(std::max(1u, src.h >> (l - 1))), 1};
-    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1}; bl.dstOffsets[1] = {int32_t(std::max(1u, src.w >> l)), int32_t(std::max(1u, src.h >> l)), 1};
-    vkCmdBlitImage(cb, dst.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  // cada nível decodificado do nível correspondente da origem (sem cópia com redução: na Mali-G31 o blit em RGBA16
+  // deixava os níveis menores zerados — personagens com alfa 0 sumiam pelo descarte)
+  for (uint32_t l = 0; l < dst.levels; ++l) {
+    const uint32_t lw = std::max(1u, src.w >> l), lh = std::max(1u, src.h >> l);
+    VkImageView lv = LevelView(dst, l);
+    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO}; fci.renderPass = g_rp; fci.attachmentCount = 1; fci.pAttachments = &lv; fci.width = lw; fci.height = lh; fci.layers = 1;
+    VkFramebuffer fb; VKCHECK(vkCreateFramebuffer(V.dev, &fci, nullptr, &fb));
+    Cur().deletions.push_back([fb] { vkDestroyFramebuffer(V.dev, fb, nullptr); });
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO}; bi.renderPass = g_rp; bi.framebuffer = fb; bi.renderArea = {{0, 0}, {lw, lh}};
+    vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe);
+    VkViewport vp{0, 0, float(lw), float(lh), 0, 1}; VkRect2D sc{{0, 0}, {lw, lh}};
+    vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_layout, 0, 1, &set, 0, nullptr);
+    const int32_t pc[2] = {int32_t(mask), int32_t(std::min(l, src.levels - 1))};
+    vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, pc);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cb);
   }
   dst.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;  // o próximo uso transiciona para leitura
   dst.hasContent = true; ++dst.version;

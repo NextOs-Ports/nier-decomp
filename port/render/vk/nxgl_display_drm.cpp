@@ -116,9 +116,13 @@ void DoFlip(uint32_t i) {
   }
   double t1 = Now();
   ++g_frames; ++g_statFrames; g_flipTime += t1 - t0;
+  // travadinhas: intervalo entre trocas de tela (a 30 qps o normal é 33 ms; > 50 ms = quadro perdido que se nota)
+  static double lastFlip = 0, worst = 0; static unsigned hitches = 0, big = 0;
+  if (lastFlip > 0) { double dt = (t1 - lastFlip) * 1000.0; worst = std::max(worst, dt); if (dt > 50.0) ++hitches; if (dt > 100.0) ++big; }
+  lastFlip = t1;
   if (t1 - g_statStart >= 5.0) {
-    std::fprintf(stderr, "[nxgl-tela] %.1f qps na tela (%llu quadros, troca %.1f ms)\n", g_statFrames / (t1 - g_statStart), (unsigned long long)g_frames, g_flipTime / g_statFrames * 1000.0);
-    g_statFrames = 0; g_flipTime = 0; g_statStart = t1;
+    std::fprintf(stderr, "[nxgl-tela] %.1f qps na tela (%llu quadros, troca %.1f ms) pior intervalo %.0f ms, >50 ms: %u, >100 ms: %u\n", g_statFrames / (t1 - g_statStart), (unsigned long long)g_frames, g_flipTime / g_statFrames * 1000.0, worst, hitches, big);
+    g_statFrames = 0; g_flipTime = 0; g_statStart = t1; worst = 0; hitches = 0; big = 0;
   }
 }
 
@@ -230,7 +234,7 @@ bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue, uint32_t w, uint32_t 
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.pNext = &ext; ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_B8G8R8A8_UNORM; ii.extent = {g_w, g_h, 1};
     ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(dev, &ii, nullptr, &b.image) != VK_SUCCESS) { std::fprintf(stderr, "[nxgl-tela] vkCreateImage (dma_buf) falhou\n"); close(heap); return false; }
     VkMemoryFdPropertiesKHR fp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
     if (!getFdProps || getFdProps(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, b.dmaFd, &fp) != VK_SUCCESS) { std::fprintf(stderr, "[nxgl-tela] vkGetMemoryFdPropertiesKHR falhou\n"); close(heap); return false; }
