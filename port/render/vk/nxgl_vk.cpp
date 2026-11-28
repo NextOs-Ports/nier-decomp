@@ -1617,10 +1617,21 @@ void nxglLinkProgram(GLuint program) {
       if (lp != std::string::npos) { cv.source.replace(lp, at - lp, "layout(location = " + std::to_string(loc)); cv.inputMask |= 1u << loc; }
     }
   }
+  // NXGL_SHADER_OVERRIDE=<dir>: <hash>.frag/.vert substituem a fonte convertida (shader otimizado à mão, mesma saída)
+  if (const char* od = std::getenv("NXGL_SHADER_OVERRIDE")) {
+    for (int st = 0; st < 2; ++st) {
+      auto& c = st ? cf : cv;
+      char n[300]; std::snprintf(n, sizeof n, "%s/%016llx.%s", od, (unsigned long long)Fnv(c.source.data(), c.source.size()), st ? "frag" : "vert");
+      if (FILE* f = std::fopen(n, "rb")) {
+        std::string t; char buf[4096]; size_t r; while ((r = std::fread(buf, 1, sizeof buf, f)) > 0) t.append(buf, r); std::fclose(f);
+        c.source = t; std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n);
+      }
+    }
+  }
   if (const char* dd = std::getenv("NXGL_DUMP_DIR")) {  // fontes convertidas, por programa (diagnóstico)
     char n[96];
-    std::snprintf(n, sizeof n, "%s/p%u.vert", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
-    std::snprintf(n, sizeof n, "%s/p%u.frag", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
+    std::snprintf(n, sizeof n, "%s/p%u_%016llx.vert", dd, program, (unsigned long long)Fnv(cv.source.data(), cv.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
+    std::snprintf(n, sizeof n, "%s/p%u_%016llx.frag", dd, program, (unsigned long long)Fnv(cf.source.data(), cf.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
   }
   std::vector<uint32_t> sv, sf; std::string log;
   if (!CompileSpirv(cv.source, false, sv, log)) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <sstream>
 
 namespace nier::render::vk {
@@ -73,6 +74,175 @@ void ReplaceWord(std::string& s, const std::string& from, const std::string& to)
     if (!before && !after) { s.replace(at, from.size(), to); at += to.size(); }
     else at += from.size();
   }
+}
+
+// Descarte antecipado (PS): o kill do Xenos (dissolver, recorte) costuma vir perto do fim do shader. Reordena os blocos
+// do tradutor: primeiro só os blocos de que a condição do kill depende (dependência por componente de registrador),
+// depois o kill, depois o resto — sem duplicar conta. Qualquer construção fora do padrão (if/for/predicado) ou conflito
+// de ordem que não se resolva incluindo o bloco na fatia deixa o shader como está. Mesma conta, mesmos pixels descartados.
+namespace ek {
+struct Block { std::vector<std::string> lines; std::set<std::string> reads, writes; bool kill = false; };
+
+bool IsId(char c) { return std::isalnum(uint8_t(c)) || c == '_'; }
+
+// registrador: r<N>, r[<N>], ps, p, addr; componentes pelo swizzle seguinte (pulando ')')
+void Refs(const std::string& e, std::set<std::string>& out) {
+  for (size_t i = 0; i < e.size(); ++i) {
+    if (i && IsId(e[i - 1])) continue;
+    std::string reg; size_t j = i;
+    if (e[i] == 'r' && i + 1 < e.size() && (std::isdigit(uint8_t(e[i + 1])) || e[i + 1] == '[')) {
+      j = i + 1; bool br = e[j] == '['; if (br) ++j;
+      size_t d0 = j; while (j < e.size() && std::isdigit(uint8_t(e[j]))) ++j;
+      if (j == d0) continue;
+      reg = "r" + e.substr(d0, j - d0);
+      if (br) { if (j >= e.size() || e[j] != ']') { out.insert("?"); continue; } ++j; }
+      if (j < e.size() && IsId(e[j])) continue;
+    } else if (!e.compare(i, 2, "ps") && (i + 2 >= e.size() || !IsId(e[i + 2]))) { out.insert("ps"); i += 1; continue; }
+    else if (!e.compare(i, 3, "ps_")) { size_t q = i + 3; while (q < e.size() && std::isdigit(uint8_t(e[q]))) ++q; out.insert(e.substr(i, q - i)); i = q - 1; continue; }
+    else if (!e.compare(i, 4, "addr") && (i + 4 >= e.size() || !IsId(e[i + 4]))) { out.insert("addr"); i += 3; continue; }
+    else if (e[i] == 'p' && (i + 1 >= e.size() || !IsId(e[i + 1]))) { out.insert("p"); continue; }
+    else continue;
+    size_t k = j; while (k < e.size() && e[k] == ')') ++k;
+    std::string comps = "xyzw";
+    if (k < e.size() && e[k] == '.') { size_t m = k + 1; std::string sw; while (m < e.size() && std::strchr("xyzw", e[m]) && e[m]) sw += e[m++]; if (!sw.empty() && (m >= e.size() || !IsId(e[m]))) comps = sw; }
+    for (char c : comps) out.insert(reg + "." + c);
+    i = j - 1;
+  }
+}
+
+// "<lhs> = <rhs>;" do bloco: escritas no lhs (registrador/ps/saída), leituras no rhs
+bool Parse(Block& b) {
+  for (const std::string& raw : b.lines) {
+    std::string l = raw; while (!l.empty() && (l[0] == ' ')) l.erase(0, 1);
+    if (l.empty()) continue;
+    if (l.find("discard;") != std::string::npos) {
+      if (l.compare(0, 4, "if (") || l.find("!pass") != std::string::npos) return false;
+      Refs(l.substr(4), b.reads); b.kill = true; continue;
+    }
+    if (!l.compare(0, 3, "if ") || !l.compare(0, 4, "for ") || !l.compare(0, 5, "while") || !l.compare(0, 4, "else")) return false;
+    size_t eq = l.find(" = ");
+    if (eq == std::string::npos || l.back() != ';') return false;
+    std::string lhs = l.substr(0, eq), rhs = l.substr(eq + 3);
+    // locais do bloco (declarados aqui)
+    if (!lhs.compare(0, 5, "vec4 ") || !lhs.compare(0, 6, "float ") || !lhs.compare(0, 4, "int ") || !lhs.compare(0, 5, "bool ")) {
+      Refs(rhs, b.reads);  // "float sa = X, sb = Y;" -> rhs contém as duas expressões
+      continue;
+    }
+    if (!lhs.compare(0, 6, "color0") || !lhs.compare(0, 6, "odepth") || !lhs.compare(0, 12, "gl_FragDepth") || !lhs.compare(0, 6, "odummy")) {
+      b.writes.insert("out:" + lhs); Refs(rhs, b.reads); continue;
+    }
+    if (lhs == "done") return false;
+    std::set<std::string> w; Refs(lhs, w);
+    if (w.empty() || w.count("?")) return false;
+    for (auto& x : w) b.writes.insert(x);
+    Refs(rhs, b.reads);
+  }
+  return !b.reads.count("?");
+}
+
+bool Overlap(const std::set<std::string>& a, const std::set<std::string>& b) {
+  for (auto& x : a) if (b.count(x)) return true;
+  return false;
+}
+}  // namespace ek
+
+static bool EkWhy(int why) { static bool dbg = std::getenv("NXGL_EK_DEBUG") != nullptr; if (dbg) std::fprintf(stderr, "[nxgl-ek] recusado no ponto %d\n", why); return false; }
+bool EarlyKill(std::string& src) {
+  size_t m = src.find("void main()");
+  if (m == std::string::npos) return EkWhy(1);
+  size_t open = src.find('{', m), close = src.rfind('}');
+  if (open == std::string::npos || close == std::string::npos || close <= open) return EkWhy(2);
+  std::string body = src.substr(open + 1, close - open - 1);
+  // linhas; blocos internos = linhas entre "    {" e "    }" (4 espaços); grupos do nível de cima = "{" / "}"
+  std::vector<std::string> lines; { std::istringstream in(body); std::string l; while (std::getline(in, l)) lines.push_back(l); }
+  std::vector<std::string> head; std::vector<ek::Block> blocks; std::vector<std::string> tail;
+  size_t i = 0;
+  while (i < lines.size() && lines[i] != "{") head.push_back(lines[i++]);
+  bool inGroup = false; ek::Block cur; bool inBlock = false; bool after = false;
+  for (; i < lines.size(); ++i) {
+    const std::string& l = lines[i];
+    if (after) { tail.push_back(l); continue; }
+    if (!inBlock && l == "{") { if (inGroup) return EkWhy(3); inGroup = true; continue; }
+    if (!inBlock && l == "}") { if (!inGroup) return EkWhy(4); inGroup = false; continue; }
+    if (inGroup && !inBlock && l == "    {") { inBlock = true; cur = ek::Block{}; continue; }
+    if (inBlock && l == "    }") { inBlock = false; blocks.push_back(cur); continue; }
+    if (inBlock) { cur.lines.push_back(l); continue; }
+    if (!inGroup) { after = true; tail.push_back(l); continue; }  // depois dos grupos (teste de alpha etc.)
+    if (l.find_first_not_of(' ') == std::string::npos) continue;
+    if (l.find("NIER_") != std::string::npos) continue;  // comentários marcadores dentro do grupo
+    return EkWhy(5);  // instrução solta dentro do grupo: fora do padrão
+  }
+  if (inBlock || inGroup) return EkWhy(6);
+  // ps (escalar anterior do Xenos) é escrito por quase todo bloco: um nome por definição, para a ordem não prender tudo
+  {
+    std::string curPs = "ps";
+    for (size_t b = 0; b < blocks.size(); ++b) {
+      bool defines = false;
+      for (auto& l : blocks[b].lines) {
+        size_t f = l.find_first_not_of(' ');
+        if (f != std::string::npos && l.compare(f, 9, "ps = sr;") == 0) { defines = true; continue; }
+        if (curPs != "ps") ReplaceWord(l, "ps", curPs);
+      }
+      if (defines) {
+        std::string nn = "ps_" + std::to_string(b);
+        for (auto& l : blocks[b].lines) { size_t f = l.find_first_not_of(' '); if (f != std::string::npos && l.compare(f, 9, "ps = sr;") == 0) l = l.substr(0, f) + nn + " = sr;"; }
+        head.push_back("    float " + nn + " = 0.0;"); curPs = nn;
+      }
+    }
+    if (curPs != "ps") tail.insert(tail.begin(), "    ps = " + curPs + ";");
+  }
+  size_t k = blocks.size();
+  for (size_t b = 0; b < blocks.size(); ++b) { if (!ek::Parse(blocks[b])) { if (std::getenv("NXGL_EK_DEBUG")) { std::fprintf(stderr, "[nxgl-ek] bloco %zu:\n", b); for (auto& l : blocks[b].lines) std::fprintf(stderr, "  %s\n", l.c_str()); } } if (!ek::Parse(blocks[b])) return EkWhy(7); if (blocks[b].kill && k == blocks.size()) k = b; }
+  if (k == blocks.size() || k < 2) return EkWhy(8);
+  // bloco do kill: a parte A (locais + condição + discard) sobe; a parte B (o bloco sem o discard) fica no lugar
+  {
+    ek::Block A, B;
+    bool seen = false, regWriteBefore = false;
+    for (auto& l : blocks[k].lines) {
+      bool isKill = l.find("discard;") != std::string::npos;
+      if (!seen) A.lines.push_back(l);
+      if (isKill) { seen = true; continue; }
+      B.lines.push_back(l);
+    }
+    if (!ek::Parse(A) || !ek::Parse(B)) return EkWhy(20);
+    regWriteBefore = !A.writes.empty();
+    if (regWriteBefore) return EkWhy(21);
+    B.kill = false;
+    blocks[k] = A;
+    blocks.insert(blocks.begin() + long(k) + 1, B);
+  }
+  // fatia: blocos antes do kill de que ele depende, mais os que precisam manter a ordem com eles
+  std::vector<bool> in(k + 1, false); in[k] = true;
+  for (bool changed = true; changed;) {
+    changed = false;
+    std::set<std::string> need;
+    for (size_t b = k + 1; b-- > 0;) {
+      if (in[b]) { for (auto& x : blocks[b].writes) need.erase(x); for (auto& x : blocks[b].reads) need.insert(x); continue; }
+      if (ek::Overlap(blocks[b].writes, need)) { if (std::getenv("NXGL_EK_DEBUG")) std::fprintf(stderr, "[nxgl-ek] dep: bloco %zu\n", b); in[b] = true; changed = true; break; }
+    }
+    if (changed) continue;
+    // ordem: bloco fora da fatia não pode escrever o que um bloco posterior da fatia escreve ou lê, nem ler o que ele escreve
+    for (size_t b = 0; b < k && !changed; ++b) {
+      if (in[b]) continue;
+      for (size_t s = b + 1; s <= k; ++s) {
+        if (!in[s]) continue;
+        if (ek::Overlap(blocks[b].writes, blocks[s].writes) || ek::Overlap(blocks[b].writes, blocks[s].reads) || ek::Overlap(blocks[b].reads, blocks[s].writes)) {
+          if (std::getenv("NXGL_EK_DEBUG")) { std::string w; for (auto& x : blocks[b].writes) if (blocks[s].writes.count(x) || blocks[s].reads.count(x)) w += x + " "; for (auto& x : blocks[b].reads) if (blocks[s].writes.count(x)) w += "R:" + x + " "; std::fprintf(stderr, "[nxgl-ek] ordem: bloco %zu entra por %zu (%s)\n", b, s, w.c_str()); }
+          in[b] = true; changed = true; break; }
+      }
+    }
+  }
+  size_t moved = 0; for (size_t b = 0; b < k; ++b) moved += !in[b];
+  if (!moved) return EkWhy(9);
+  std::string out;
+  for (auto& l : head) out += l + "\n";
+  auto emit = [&](const ek::Block& b) { out += "{\n    {\n"; for (auto& l : b.lines) out += l + "\n"; out += "    }\n}\n"; };
+  for (size_t b = 0; b <= k; ++b) if (in[b]) emit(blocks[b]);
+  for (size_t b = 0; b < k; ++b) if (!in[b]) emit(blocks[b]);
+  for (size_t b = k + 1; b < blocks.size(); ++b) emit(blocks[b]);
+  for (auto& l : tail) out += l + "\n";
+  src = src.substr(0, open + 1) + "\n    // descarte antecipado (nxgl): " + std::to_string(moved) + " de " + std::to_string(k) + " blocos depois do kill\n" + out + src.substr(close);
+  return true;
 }
 
 bool PsHighp() { static bool on = std::getenv("NXGL_PS_HIGHP") != nullptr; return on; }  // A/B: PS em highp (antigo)
@@ -207,6 +377,7 @@ Converted ConvertEssl(const std::string& essl, Stage stage) {
   ReplaceAll(src, "texture2DProj(", "textureProj(");
   ReplaceAll(src, "texture2D(", "texture(");
   ReplaceAll(src, "textureCube(", "texture(");
+  if (!vs && !std::getenv("NXGL_NO_EARLY_KILL")) EarlyKill(src);
   if (const char* fp = std::getenv("NXGL_FORCE_PRECISION")) {  // A/B: highp|lowp no lugar do mediump do tradutor
     ReplaceAll(src, "precision mediump float;", std::string("precision ") + fp + " float;");
   }
