@@ -1813,7 +1813,15 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   static bool diagFlat = !std::getenv("NIER_DIAG_PS"), diagDepth = std::getenv("NIER_DIAG_DEPTH") != nullptr;
   const bool personagem = skinConst > 0 || relBase >= 0;
   if (g_abMode == 10 && personagem) return;  // AB: personagens (skinning na CPU) fora
-  Program* p = ProgramFor(c.vs, c.ps, (flat3d || (diag && diagFlat) || g_abMode == 4 || (g_abMode == 13 && personagem)) && !c.up, keepAlphaTest || (colorControl & 8), skinConst, relBase, TextureGammaChannels(Field(state, kFetchConstants), c.ps->textureMask), HdrTextureChannels(Field(state, kFetchConstants), c.ps->textureMask), g_abMode == 14 && personagem);
+  uint64_t gammaCh = TextureGammaChannels(Field(state, kFetchConstants), c.ps->textureMask);
+  const uint32_t hdrCh = HdrTextureChannels(Field(state, kFetchConstants), c.ps->textureMask);
+  uint64_t gammaTex = 0;  // unidades cuja gama vai numa textura já decodificada (Vulkan) em vez do shader
+#ifdef NIER_RENDER_VULKAN
+  for (unsigned u = 0; u < 16; ++u) if (((gammaCh >> (4 * u)) & 15) && !(hdrCh & (1u << u))) gammaTex |= 15ull << (4 * u);
+  static const bool gammaInShader = std::getenv("NXGL_GAMMA_SHADER") != nullptr;
+  if (gammaInShader) gammaTex = 0;
+#endif
+  Program* p = ProgramFor(c.vs, c.ps, (flat3d || (diag && diagFlat) || g_abMode == 4 || (g_abMode == 13 && personagem)) && !c.up, keepAlphaTest || (colorControl & 8), skinConst, relBase, gammaCh & ~gammaTex, hdrCh, g_abMode == 14 && personagem);
   if (!c.up && g_drawClassCurrent == 0 && !c.ps->constMap.empty() && c.ps->constMap[0] == 0) { const uint8_t* pc = Field(state, kPixelConstants); g_expPc0[0] = BEF(pc); g_expPc0[1] = BEF(pc + 4); g_expPc0[2] = BEF(pc + 8); }
   if (c.up && BE32(Field(state, kBlendControl)) == 0x00010706 && c.ps->textureMask == 1 && c.inputCount >= 3) {
     auto t0 = xenos::DecodeFetch(Field(state, kFetchConstants));
@@ -1860,6 +1868,15 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if(std::isfinite(lod)&&lod>=0&&lod<=15&&std::fabs(lod-std::round(lod))<0.001f){unsigned level=unsigned(std::round(lod));auto view=t;view.width=std::max(1u,t.width>>level);view.height=std::max(1u,t.height>>level);if(g_resolved.count(TexKey(view)))sampled=view;}
     }
     GLuint id = (BE32(fetch) & 3) == 2 && g_abMode != 12 ? TextureFor(sampled, !c.up || resolvedInUi) : White();  // AB 12: textura 1x1
+#ifdef NIER_RENDER_VULKAN
+    if (uint32_t gm = uint32_t((gammaTex >> (4 * unit)) & 15)) {
+      uint32_t m = uint32_t((gammaCh >> (4 * unit)) & 15);
+      GLuint g = nxgl::GammaTexture(id, m);
+      if (g) id = g;
+      else { static int w = 0; if (w++ < 4) std::fprintf(stderr, "[nier-gl] gama pré-decodificada indisponível (unidade %d)\n", unit); }
+      (void)gm;
+    }
+#endif
     BindTexture(unit, id);
     if(size_t(unit)<p->hdr.size()&&p->hdr[unit].active){
       auto found=g_textures.find(TexKey(sampled)^(uint64_t(sampled.format)<<58));

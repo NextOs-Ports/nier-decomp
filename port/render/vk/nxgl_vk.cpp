@@ -59,7 +59,7 @@ struct Device {
 
 nxgl::Stats g_stats;
 bool g_pipeStatsOn = false;  // NXGL_PIPESTATS=1 (PC): invocações de PS por desenho, somadas por programa
-struct ProgStat { double frag = 0, draws = 0; };
+struct ProgStat { double frag = 0, vert = 0, draws = 0; };
 std::map<uint32_t, ProgStat> g_progStats; uint64_t g_progStatFrames = 0;
 bool GpuProfile() { static bool on = std::getenv("NXGL_GPU_PROFILE") != nullptr; return on; }
 constexpr uint32_t kMaxQueries = 1024;
@@ -166,6 +166,7 @@ struct GTex {
   std::vector<std::vector<uint8_t>> pending;   // níveis enviados antes da imagem existir
   std::vector<std::pair<uint32_t, uint32_t>> pendingDims;
   uint64_t useBatch = 0;                       // última submissão que tocou na imagem
+  uint64_t version = 1;                        // sobe quando o conteúdo muda (cópia decodificada da gama refaz)
   std::vector<uint64_t> fbKeys;                // framebuffers Vulkan que usam esta imagem
 };
 
@@ -429,7 +430,7 @@ void Realize(GTex& t) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, b);
     t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
-  t.hasContent = true;
+  t.hasContent = true; ++t.version;
   t.pending.clear(); t.pendingDims.clear();
 }
 
@@ -494,7 +495,7 @@ void UploadLevel(GTex& t, GLuint id, uint32_t level, int32_t x, int32_t y, uint3
   r.imageOffset = {x, y, 0};
   r.imageExtent = {w, h, 1};
   vkCmdCopyBufferToImage(cb, st.buf, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
-  t.hasContent = true;
+  t.hasContent = true; ++t.version;
   if (inline_) t.useBatch = g_batch;
 }
 
@@ -827,14 +828,14 @@ void ReadProfile(Slot& s) {
 
 void ReadPipeStats(Slot& s) {
   if (!s.stats || !s.statCount) { s.statCount = 0; s.statProg.clear(); return; }
-  std::vector<uint64_t> r(s.statCount);
-  if (vkGetQueryPoolResults(V.dev, s.stats, 0, s.statCount, r.size() * 8, r.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-    for (uint32_t i = 0; i < s.statCount; ++i) { auto& p = g_progStats[s.statProg[i]]; p.frag += double(r[i]); p.draws += 1; }
+  std::vector<uint64_t> r(size_t(s.statCount) * 2);  // vértice, fragmento (ordem dos bits)
+  if (vkGetQueryPoolResults(V.dev, s.stats, 0, s.statCount, r.size() * 8, r.data(), 16, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    for (uint32_t i = 0; i < s.statCount; ++i) { auto& p = g_progStats[s.statProg[i]]; p.vert += double(r[2 * i]); p.frag += double(r[2 * i + 1]); p.draws += 1; }
     if (++g_progStatFrames == 30) {
       std::vector<std::pair<double, uint32_t>> v; for (auto& [id, ps] : g_progStats) v.push_back({ps.frag, id});
       std::sort(v.rbegin(), v.rend());
       std::fprintf(stderr, "[nxgl-ps] pixels de PS por quadro, por programa:");
-      for (auto& [f, id] : v) std::fprintf(stderr, " p%u=%.0f/%.1fd", id, f / 30.0, g_progStats[id].draws / 30.0);
+      for (auto& [f, id] : v) std::fprintf(stderr, " p%u=%.0f/%.1fd/%.0fv", id, f / 30.0, g_progStats[id].draws / 30.0, g_progStats[id].vert / 30.0);
       std::fprintf(stderr, "\n");
       g_progStats.clear(); g_progStatFrames = 0;
     }
@@ -868,8 +869,22 @@ void ResetSlot(Slot& s) {
   vkUpdateDescriptorSets(V.dev, 2, w, 0, nullptr);
 }
 
+void SavePipelineCache() {
+  const char* pc = std::getenv("NXGL_PIPELINE_CACHE");
+  if (!pc || !V.pcache) return;
+  size_t n = 0; if (vkGetPipelineCacheData(V.dev, V.pcache, &n, nullptr) != VK_SUCCESS || !n) return;
+  std::vector<uint8_t> d(n); if (vkGetPipelineCacheData(V.dev, V.pcache, &n, d.data()) != VK_SUCCESS) return;
+  std::string tmp = std::string(pc) + ".tmp";
+  if (FILE* f = std::fopen(tmp.c_str(), "wb")) { std::fwrite(d.data(), 1, n, f); std::fclose(f); std::rename(tmp.c_str(), pc); }
+}
+
 void EndFrame() {
   struct ResetPassIndex { ~ResetPassIndex() { g_passInFrame = 0; } } resetPassIndex;
+  {  // pipelines novos: grava o cache depois de 120 quadros sem pipeline novo (fora dos picos de compilação)
+    static uint64_t sincePipe = 0, created = 0, savedAt = 0;
+    if (g_stats.pipelinesCreated) { created += g_stats.pipelinesCreated; sincePipe = 0; } else ++sincePipe;
+    if (created != savedAt && sincePipe == 120) { SavePipelineCache(); savedAt = created; }
+  }
   {  // resumo do driver a cada 120 quadros
     static uint64_t frames = 0; static nxgl::Stats acc;
     acc.passes += g_stats.passes; acc.draws += g_stats.draws; acc.pipelinesCreated += g_stats.pipelinesCreated; acc.descriptorSets += g_stats.descriptorSets;
@@ -978,7 +993,7 @@ void FlushPass() {
     const VkImageLayout want = P.colorGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     if (cl == VK_ATTACHMENT_LOAD_OP_LOAD) { if (color->layout != want) Barrier(cb, *color, want); }
     else color->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    color->hasContent = true; color->discarded = false; color->useBatch = g_batch;
+    color->hasContent = true; color->discarded = false; color->useBatch = g_batch; ++color->version;
   }
   if (depth) {
     Realize(*depth);
@@ -1302,8 +1317,17 @@ void InitDevice() {
   ai.physicalDevice = V.phys; ai.device = V.dev; ai.instance = V.inst; ai.vulkanApiVersion = VK_API_VERSION_1_1;
   ai.preferredLargeHeapBlockSize = 8ull << 20;  // Aquário: blocos de 8 MB (o padrão de 256 MB comprometia tudo)
   VKCHECK(vmaCreateAllocator(&ai, &V.vma));
+  // NXGL_PIPELINE_CACHE=<arquivo>: pipelines do driver guardadas entre execuções (sem compilar de novo no meio do
+  // jogo); o driver recusa sozinho um arquivo de outra versão/aparelho (cabeçalho com UUID).
   VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-  VKCHECK(vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache));
+  std::vector<uint8_t> cacheData;
+  if (const char* pc = std::getenv("NXGL_PIPELINE_CACHE")) {
+    if (FILE* f = std::fopen(pc, "rb")) { std::fseek(f, 0, SEEK_END); long n = std::ftell(f); std::fseek(f, 0, SEEK_SET);
+      if (n > 32) { cacheData.resize(size_t(n)); if (std::fread(cacheData.data(), 1, size_t(n), f) != size_t(n)) cacheData.clear(); } std::fclose(f); }
+    pci.initialDataSize = cacheData.size(); pci.pInitialData = cacheData.empty() ? nullptr : cacheData.data();
+  }
+  if (vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache) != VK_SUCCESS) { pci.initialDataSize = 0; pci.pInitialData = nullptr; VKCHECK(vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache)); }
+  if (!cacheData.empty()) std::fprintf(stderr, "[nxgl] cache de pipelines carregado (%zu KB)\n", cacheData.size() / 1024);
   V.depthFormat = PickDepthFormat();
   V.depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT;
   if (V.depthFormat == VK_FORMAT_D24_UNORM_S8_UINT) V.depthAspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -1324,7 +1348,7 @@ void InitDevice() {
     VKCHECK(vkCreateFence(V.dev, &fi, nullptr, &s.fence));
     if (g_pipeStatsOn) {
       VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS; qi.queryCount = 4096;
-      qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+      qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
       VKCHECK(vkCreateQueryPool(V.dev, &qi, nullptr, &s.stats));
     }
     if (GpuProfile()) {
@@ -1363,7 +1387,164 @@ void InitDevice() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------------------- gama do Xenos pré-decodificada
+// Textura lida com gama (sinal de canal 3 no fetch): em vez da conta por leitura no shader (nx_pwl_gamma), uma cópia
+// RGBA16 já em linear, gerada na GPU uma vez (e de novo só quando a origem muda). O filtro passa a ser depois da gama,
+// como no hardware do Xenos.
+namespace gamma {
+struct Derived { GLuint id = 0; uint64_t srcVersion = 0; uint32_t mask = 0; };
+std::map<std::pair<GLuint, uint32_t>, Derived> g_cache;
+VkPipeline g_pipe = VK_NULL_HANDLE; VkPipelineLayout g_layout = VK_NULL_HANDLE; VkDescriptorSetLayout g_dsl = VK_NULL_HANDLE;
+VkRenderPass g_rp = VK_NULL_HANDLE; VkFormat g_fmt = VK_FORMAT_R16G16B16A16_UNORM; VkSampler g_nearest = VK_NULL_HANDLE;
+VkDescriptorPool g_pool = VK_NULL_HANDLE;
+bool g_ok = false, g_tried = false;
+
+bool Init() {
+  if (g_tried) return g_ok;
+  g_tried = true;
+  VkFormatProperties fp{}; vkGetPhysicalDeviceFormatProperties(V.phys, g_fmt, &fp);
+  auto need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+  if ((fp.optimalTilingFeatures & need) != need) { g_fmt = VK_FORMAT_R16G16B16A16_SFLOAT; vkGetPhysicalDeviceFormatProperties(V.phys, g_fmt, &fp); if ((fp.optimalTilingFeatures & need) != need) return false; }
+  const char* vs = "#version 310 es\nvoid main(){ vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+  const char* fs = "#version 310 es\nprecision highp float;\nlayout(set=0,binding=0) uniform highp sampler2D src;\n"
+                   "layout(push_constant) uniform M { uint mask; } m;\nlayout(location=0) out vec4 o;\n"
+                   "vec4 pwl(vec4 g){g=clamp(g,0.0,1.0);vec4 a=step(vec4(64.0/255.0),g),b=step(vec4(96.0/255.0),g),c=step(vec4(192.0/255.0),g);vec4 p=vec4(1.0)+a+2.0*b+4.0*c;vec4 v=g*(255.0*p)-64.0*a-192.0*b-768.0*c;return (v+floor(v*p*(1.0/1024.0)))*(1.0/1023.0);}\n"
+                   "void main(){ vec4 v = texelFetch(src, ivec2(gl_FragCoord.xy), 0); vec4 l = pwl(v); bvec4 s = bvec4((m.mask & 1u) != 0u, (m.mask & 2u) != 0u, (m.mask & 4u) != 0u, (m.mask & 8u) != 0u); o = vec4(s.x ? l.x : v.x, s.y ? l.y : v.y, s.z ? l.z : v.z, s.w ? l.w : v.w); }\n";
+  std::vector<uint32_t> sv, sf; std::string log;
+  if (!CompileSpirv(vs, false, sv, log) || !CompileSpirv(fs, true, sf, log)) { std::fprintf(stderr, "[nxgl-gama] shader: %s\n", log.c_str()); return false; }
+  VkShaderModule mv, mf;
+  VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  ci.codeSize = sv.size() * 4; ci.pCode = sv.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &mv));
+  ci.codeSize = sf.size() * 4; ci.pCode = sf.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &mf));
+  VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; dli.bindingCount = 1; dli.pBindings = &b;
+  VKCHECK(vkCreateDescriptorSetLayout(V.dev, &dli, nullptr, &g_dsl));
+  VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+  VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pli.setLayoutCount = 1; pli.pSetLayouts = &g_dsl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
+  VKCHECK(vkCreatePipelineLayout(V.dev, &pli, nullptr, &g_layout));
+  VkAttachmentDescription a{}; a.format = g_fmt; a.samples = VK_SAMPLE_COUNT_1_BIT; a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; a.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  VkAttachmentReference ar{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription sp{}; sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sp.colorAttachmentCount = 1; sp.pColorAttachments = &ar;
+  VkSubpassDependency dep{VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0};
+  VkRenderPassCreateInfo rpi{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO}; rpi.attachmentCount = 1; rpi.pAttachments = &a; rpi.subpassCount = 1; rpi.pSubpasses = &sp; rpi.dependencyCount = 1; rpi.pDependencies = &dep;
+  VKCHECK(vkCreateRenderPass(V.dev, &rpi, nullptr, &g_rp));
+  VkPipelineShaderStageCreateInfo st[2]{};
+  st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = mv; st[0].pName = "main";
+  st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = mf; st[1].pName = "main";
+  VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vps.viewportCount = 1; vps.scissorCount = 1;
+  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; rs.lineWidth = 1.0f;
+  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  VkPipelineColorBlendAttachmentState cba{}; cba.colorWriteMask = 0xF;
+  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; cb.attachmentCount = 1; cb.pAttachments = &cba;
+  VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
+  VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+  VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  gp.stageCount = 2; gp.pStages = st; gp.pVertexInputState = &vi; gp.pInputAssemblyState = &ia; gp.pViewportState = &vps; gp.pRasterizationState = &rs;
+  gp.pMultisampleState = &ms; gp.pColorBlendState = &cb; gp.pDynamicState = &dy; gp.pDepthStencilState = &ds; gp.layout = g_layout; gp.renderPass = g_rp;
+  VKCHECK(vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &gp, nullptr, &g_pipe));
+  VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sci.maxLod = 0.25f;
+  VKCHECK(vkCreateSampler(V.dev, &sci, nullptr, &g_nearest));
+  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048};
+  VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; dpi.maxSets = 2048; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+  VKCHECK(vkCreateDescriptorPool(V.dev, &dpi, nullptr, &g_pool));
+  g_ok = g_pipe != VK_NULL_HANDLE;
+  std::fprintf(stderr, "[nxgl-gama] gama do Xenos pré-decodificada na GPU (%s)\n", g_fmt == VK_FORMAT_R16G16B16A16_UNORM ? "RGBA16" : "RGBA16F");
+  return g_ok;
+}
+
+// Gera (ou refaz) a cópia decodificada. Grava no buffer "pre" quando a origem não foi tocada nesta submissão.
+bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
+  if (!src.img) return false;
+  const bool pre = src.useBatch != g_batch && !TexInOpenPass(srcId);
+  if (!pre) FlushPass();
+  BeginRecording();
+  VkCommandBuffer cb = pre ? Cur().pre : Cur().main;
+  if (pre) g_preUsed = true;
+  if (dst.img && (dst.w != src.w || dst.h != src.h || dst.levels != src.levels)) DestroyTexImage(dst);
+  dst.w = src.w; dst.h = src.h; dst.fmt = g_fmt; dst.wantMips = src.levels > 1; dst.needTransfer = true;
+  dst.pending.clear(); dst.pendingDims.clear();
+  dst.minF = src.minF; dst.magF = src.magF; dst.wrapS = src.wrapS; dst.wrapT = src.wrapT;
+  if (!dst.img) {  // imagem com os mesmos níveis da origem, alvo de render + cópia
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = g_fmt; ci.extent = {src.w, src.h, 1}; ci.mipLevels = src.levels; ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ai{}; ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    VKCHECK(vmaCreateImage(V.vma, &ci, &ai, &dst.img, &dst.alloc, nullptr));
+    dst.levels = src.levels; dst.transfer = true;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO}; vi.image = dst.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g_fmt;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, dst.levels, 0, 1};
+    VKCHECK(vkCreateImageView(V.dev, &vi, nullptr, &dst.view));
+    dst.levelViews.assign(dst.levels, VK_NULL_HANDLE);
+    dst.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  }
+  if (src.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) Barrier(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  VkImageView lv = LevelView(dst, 0);
+  VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO}; fci.renderPass = g_rp; fci.attachmentCount = 1; fci.pAttachments = &lv; fci.width = src.w; fci.height = src.h; fci.layers = 1;
+  VkFramebuffer fb; VKCHECK(vkCreateFramebuffer(V.dev, &fci, nullptr, &fb));
+  Cur().deletions.push_back([fb] { vkDestroyFramebuffer(V.dev, fb, nullptr); });
+  VkDescriptorSet set; VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; dai.descriptorPool = g_pool; dai.descriptorSetCount = 1; dai.pSetLayouts = &g_dsl;
+  if (vkAllocateDescriptorSets(V.dev, &dai, &set) != VK_SUCCESS) return false;
+  Cur().deletions.push_back([set] { VkDescriptorSet s2 = set; vkFreeDescriptorSets(V.dev, g_pool, 1, &s2); });
+  VkDescriptorImageInfo ii{g_nearest, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w.dstSet = set; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
+  vkUpdateDescriptorSets(V.dev, 1, &w, 0, nullptr);
+  VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO}; bi.renderPass = g_rp; bi.framebuffer = fb; bi.renderArea = {{0, 0}, {src.w, src.h}};
+  vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe);
+  VkViewport vp{0, 0, float(src.w), float(src.h), 0, 1}; VkRect2D sc{{0, 0}, {src.w, src.h}};
+  vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_layout, 0, 1, &set, 0, nullptr);
+  vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &mask);
+  vkCmdDraw(cb, 3, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  // níveis menores por redução (valores já lineares); nível 0 está em TRANSFER_SRC (finalLayout do passe)
+  for (uint32_t l = 1; l < dst.levels; ++l) {
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = dst.img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, l, 1, 0, 1};
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    VkImageBlit bl{};
+    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1}; bl.srcOffsets[1] = {int32_t(std::max(1u, src.w >> (l - 1))), int32_t(std::max(1u, src.h >> (l - 1))), 1};
+    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1}; bl.dstOffsets[1] = {int32_t(std::max(1u, src.w >> l)), int32_t(std::max(1u, src.h >> l)), 1};
+    vkCmdBlitImage(cb, dst.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  }
+  dst.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;  // o próximo uso transiciona para leitura
+  dst.hasContent = true; ++dst.version;
+  if (!pre) { src.useBatch = dst.useBatch = g_batch; }
+  return true;
+}
+}  // namespace gamma
+
 namespace nxgl {
+GLuint GammaTexture(GLuint src, uint32_t mask) {
+  static const bool off = Env("NXGL_GAMMA_SHADER");  // A/B: gama no shader, como no GLES2
+  if (off || !mask || !V.ready || !gamma::Init()) return 0;
+  auto sit = g_texs.find(src); if (sit == g_texs.end()) return 0;
+  GTex& s = sit->second;
+  if (s.depth || !s.w) return 0;
+  if (!s.img) Realize(s);
+  if (!s.img) return 0;
+  auto& d = gamma::g_cache[{src, mask}];
+  if (!d.id) { d.id = g_nextName++; g_texs[d.id]; }
+  GTex& dt = g_texs[d.id];
+  if (d.srcVersion != s.version || !dt.img) {
+    if (!gamma::Build(src, g_texs[src], d.id, dt, mask)) return 0;
+    d.srcVersion = g_texs[src].version;
+  }
+  dt.minF = s.minF; dt.magF = s.magF; dt.wrapS = s.wrapS; dt.wrapT = s.wrapT;
+  return d.id;
+}
 bool PresentDirect(GLuint texture) {
   static const bool off = Env("NXGL_PRESENT_PASS");  // A/B: volta ao passe de apresentação do renderer
   if (off || !nxgl::display::Active() || !texture || g_texs.find(texture) == g_texs.end()) return false;
@@ -1518,7 +1699,7 @@ void nxglCopyTexSubImage2D(GLenum, GLint level, GLint xoff, GLint yoff, GLint x,
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, uint32_t(level), 0, 1}; b.dstOffsets[0] = {xoff, yoff, 0}; b.dstOffsets[1] = {xoff + w, yoff + h, 1};
     vkCmdBlitImage(cb, src.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
   }
-  dst->hasContent = true; dst->useBatch = src.useBatch = g_batch;
+  dst->hasContent = true; dst->useBatch = src.useBatch = g_batch; ++dst->version;
 }
 GLuint nxglCreateProgram(void) { GLuint id = g_nextName++; g_progs[id].id = id; return id; }
 GLuint nxglCreateShader(GLenum type) { GLuint id = g_nextName++; g_shaders[id].type = type; return id; }

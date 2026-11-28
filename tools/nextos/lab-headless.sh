@@ -9,7 +9,7 @@ mkdir -p "$out" "$dir/user-lab" "$dir/cache"
 cd "$dir" || exit 1
 export LD_LIBRARY_PATH="$dir:/usr/lib/nextos-vulkan-s4"
 export VK_DRIVER_FILES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json VK_ICD_FILENAMES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json
-export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$dir/shaders" NXVK_HEADLESS=1 SDL_AUDIO_DRIVER=dummy SDL_VIDEO_DRIVER=offscreen
+export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$dir/shaders" NXGL_PIPELINE_CACHE="$dir/cache/pipelines.bin" NXVK_HEADLESS=1 SDL_AUDIO_DRIVER=dummy SDL_VIDEO_DRIVER=offscreen
 export NIER_INPUT_SCRIPT="$(cat "$roteiro")"
 for kv in "$@"; do export "$kv"; done
 timeout -s TERM -k 5 "${SEGUNDOS:-290}" systemd-run --scope -q -p MemoryMax=1300M \
