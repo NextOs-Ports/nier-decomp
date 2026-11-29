@@ -65,6 +65,8 @@ int g_callargs = 6;
 bool g_callret_ptr = false;
 bool g_resample_source = false;
 bool g_range_callback = false;
+bool g_factory_fixture = false, g_voice_matrix = false;
+
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
 bool g_nan_payload_ok = false;
@@ -119,9 +121,27 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
       std::memcpy(base + __builtin_bswap32(address), base + kScratch + 0x20000 + 516*ch, 516);
     }
   }
+  if (g_voice_matrix) {
+    const uint32_t packet = ctx.r4.u32;
+    auto put = [&](uint32_t addr, uint32_t word) {
+      word = __builtin_bswap32(word);
+      std::memcpy(base + addr, &word, sizeof(word));
+    };
+    const unsigned channels = base[kScratch + 0x5400], samples = base[kScratch + 0x5401];
+    put(packet + 64, channels);
+    put(packet + 68, base[kScratch + 0x5402] ? channels : 0);
+    for (unsigned ch = 0; ch < channels; ++ch) {
+      uint32_t dst;
+      std::memcpy(&dst, base + packet + 4*ch, 4);
+      std::memcpy(base + __builtin_bswap32(dst), base + kScratch + 0x20000 + 516*ch, samples*4);
+      base[packet + 80 + ch] = (base[kScratch + 0x5403] >> ch) & 1;
+    }
+  }
   g_calls.push_back(c);
   ctx.r3.u64 = (h >> 7) & ((h & 1) ? 0xFFFFFFFFull : 0x3ull);   // ora booleano, ora valor cheio
-  if (g_callret_ptr) ctx.r3.u64 = kScratch + 0x8000 + (uint32_t)((h >> 9) % (kScratchSize - 0x10000)) / 16 * 16;
+  if (g_factory_fixture && c.r[0] == 0x85AE78A0) {
+    ctx.r3.u64 = base[kScratch+0x5400] ? kScratch + 0x30000 : 0;
+  } else if (g_callret_ptr) ctx.r3.u64 = kScratch + 0x8000 + (uint32_t)((h >> 9) % (kScratchSize - 0x10000)) / 16 * 16;
   ctx.f1.f64 = (double)(int64_t)(h % 2001) / 8.0 - 125.0;
 }
 
@@ -188,6 +208,14 @@ State run(PPCFunc* fn, const PPCContext& in, const std::vector<uint8_t>& s,
   struct itimerval tv{}; tv.it_value.tv_usec = 100000;   // 100 ms
   setitimer(ITIMER_REAL, &tv, nullptr);
   if (sigsetjmp(g_jmp, 1) == 0) {
+    if (g_factory_fixture) {
+      // Provide the allocator service and the current allocation context of a live game.
+      uint32_t vt = __builtin_bswap32(kScratch + 0x1000);
+      uint32_t holder = __builtin_bswap32(kScratch + 0x5500);
+      std::memcpy(g_base + 0x85AE78A0, &vt, 4);
+      std::memcpy(g_base + 0x84694CB4, &holder, 4);
+      g_base[0x826908A4] = 0;
+    }
     const uint64_t t0 = now_ns();
     fn(ctx, g_base);
     g_last_ns = now_ns() - t0;
@@ -495,6 +523,8 @@ int main(int argc, char** argv) {
     g_callargs = callargs;
     g_callret_ptr = spec.count("callret") && spec["callret"].kind == "ptr";
     g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
+    g_factory_fixture = spec.count("fixture") && spec["fixture"].kind == "priority_factory";
+    g_voice_matrix = spec.count("fixture") && spec["fixture"].kind == "voice_matrix";
     g_range_callback = spec.count("fixture") && spec["fixture"].kind == "range_callback";
     g_nan_payload_ok = spec.count("nan") && spec["nan"].kind == "payload";
     std::mt19937_64 rng(0x4E4945520000ull ^ e.addr);
@@ -538,7 +568,29 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "constant_copy") {
+        if (fixture == "priority_factory") {
+          in.r3.u64 = object;
+          const uint32_t child = kScratch + 64, queued = kScratch + 128;
+          put(object + 20, i % 3 ? child : 0);
+          put(object + 24, i % 5 ? queued : 0);
+          put(child + 8, i % 3 == 1 ? INT32_MAX : 0x80000000u);
+          put(kScratch + 0x5504, 0x82000000 + uint32_t(rng()%4096));
+          s[0x5400] = i % 7 != 0;
+        } else if (fixture == "voice_matrix") {
+          const uint32_t output = object, voice = data;
+          in.r4.u64 = output; in.r5.u64 = voice;
+          put(voice, kScratch);
+          const unsigned samples = (1 + i%8)*8, channels = 1+i%8;
+          s[0x5400] = channels; s[0x5401] = samples; s[0x5402] = i%7 != 0; s[0x5403] = uint8_t(rng());
+          put(output+64, 1 + rng()%16); put(output+72,samples);
+          for (unsigned ch=0; ch<16; ++ch)
+            put(output+ch*4, (i+ch)%11 ? kScratch+0x28000+ch*516 : 0);
+          for (unsigned n=0; n<72; ++n) {
+            const uint32_t gains[] = {0,0x3f800000,0x3f000000,0xbf000000};
+            const uint32_t gain = gains[rng()%4];
+            put(voice+4+n*4,gain); put(voice+292+n*4,i%3 ? gain : gains[rng()%4]);
+          }
+        } else if (fixture == "constant_copy") {
           in.r3.u64 = object + i%16;
           in.r4.u64 = rng()%32;
           in.r6.u64 = i%19;

@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Rodadas de 100 funções em 29/11/2026
+
+O Aquário 132 está com o lote 11 instalado, totalizando 300 funções nos lotes da série. [Medições e identificação dos executáveis](../evidence/cpp-lotes-11-15-20261129.md)
+
 ## Lotes 6 a 10 em 29/11/2026
 
 As funções 101 a 200 abrangem consultas de estado, listas, bases de partículas, curvas e constantes de desenho. O recibo reúne as duas medições no PC e identifica os casos que mais contribuíram para a diferença. [Resultados das 100 novas](../evidence/cpp-101-200-20261129.md)

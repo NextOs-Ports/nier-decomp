@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- Lote 11: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O misturador de vozes distribui os canais ativos, aplica a matriz de ganhos e interpola o volume por amostra. O lote também reconstrói a criação e a substituição de 98 tipos de pedidos de estado, respeitando a prioridade, a liberação do objeto antigo e a restauração do contexto de alocação.
+
 - Mais 100 funções do Xbox 360 foram reconstruídas em C++, chegando a 200 nos dez lotes. No PC, o novo grupo reduziu em 34,7% a soma dos tempos por chamada com o mesmo peso por função.
 
 - O personagem e sua espada ganharam mais detalhe na vila do Aquário. A iluminação agora lê na ordem correta os dois canais dos mapas CTX1. Os materiais do corpo e do equipamento recebem um ajuste de cor e de nitidez na resolução interna reduzida.
