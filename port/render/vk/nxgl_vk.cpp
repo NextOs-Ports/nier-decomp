@@ -80,7 +80,7 @@ struct Ring {
   VkDeviceSize size = 0, head = 0;
 };
 
-constexpr int kSlots = 2;
+constexpr int kSlots = 3;
 struct Slot {
   VkCommandPool pool = VK_NULL_HANDLE;
   VkCommandBuffer pre = VK_NULL_HANDLE, main = VK_NULL_HANDLE;

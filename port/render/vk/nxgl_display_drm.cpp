@@ -248,7 +248,7 @@ bool Create(VkPhysicalDevice, VkDevice dev, VkQueue queue, uint32_t w, uint32_t 
   auto getFdProps = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(dev, "vkGetMemoryFdPropertiesKHR"));
   const uint32_t pitch = g_w * 4;
   const uint64_t size = (uint64_t(pitch) * g_h + 4095) & ~4095ull;
-  g_buf.resize(3);
+  g_buf.resize(std::getenv("NXGL_BUFFERS") ? size_t(std::clamp(std::atoi(std::getenv("NXGL_BUFFERS")), 3, 5)) : 3);
   for (auto& b : g_buf) {
     dma_heap_allocation_data a{}; a.len = size; a.fd_flags = O_RDWR | O_CLOEXEC;
     if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &a) != 0) { std::fprintf(stderr, "[nxgl-tela] DMA_HEAP_IOCTL_ALLOC: %s\n", std::strerror(errno)); close(heap); return false; }

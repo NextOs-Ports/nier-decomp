@@ -29,11 +29,11 @@ bool Read(int tid, std::string& name, unsigned long long& cpu) {
 }
 struct Policy {
   Policy() {
-    const int game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0);
-    if (!game && !draw && !core) return;
+    const int rt = Setting("NIER_GAME_RT", 0), game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0);
+    if (!game && !draw && !core && !rt) return;
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
-      std::map<int, unsigned long long> last; std::map<int, int> votes; int gameTid = 0;
+      std::map<int, unsigned long long> last; std::map<int, int> votes; int gameTid = 0, rtTid = 0;
       std::map<int, int> given;
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -52,6 +52,7 @@ struct Policy {
         if (top.empty()) continue;
         for (auto& [t, v] : votes) v = std::max(0, v - 1);
         if ((votes[top[0].second] += 2) < 4) continue;  // estável por alguns segundos
+        if (gameTid && top[0].second != gameTid) { unsigned long long mine = 0; for (auto& t : top) if (t.second == gameTid) mine = t.first; if (top[0].first * 2 < mine * 3) { top.erase(std::find_if(top.begin(), top.end(), [&](auto& t) { return t.second == gameTid; })); top.insert(top.begin(), {mine, gameTid}); } }
         const int tid = top[0].second;
         auto give = [&](int t, int n) { if (n && (!given.count(t) || given[t] != n)) { if (!setpriority(PRIO_PROCESS, id_t(t), n)) given[t] = n; } };
         if (tid != gameTid) {
@@ -59,6 +60,11 @@ struct Policy {
           gameTid = tid; std::fprintf(stderr, "[nier-prioridade] lógica do jogo: thread %d (%llu/200 ticks)\n", tid, top[0].first);
         }
         give(tid, game);
+        if (rt && rtTid != tid) {  // a menos urgente das de tempo real: só o áudio e o kernel passam na frente
+          sched_param none{}, one{}; one.sched_priority = 1;
+          if (rtTid) sched_setscheduler(rtTid, SCHED_OTHER, &none);
+          if (!sched_setscheduler(tid, SCHED_FIFO, &one)) rtTid = tid;
+        }
         for (size_t k = 1; k < top.size() && k < 4; ++k) give(top[k].second, draw);
         if (core) {
           cpu_set_t others, mine; CPU_ZERO(&others); CPU_ZERO(&mine);
