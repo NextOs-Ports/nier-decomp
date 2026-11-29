@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Reconstruções em lotes de 20
+
+A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A comparação de tempo no PC usa chamadas isoladas. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
+
 ## Água e neblina da vila em 28/11/2026
 
 O atalho do Aquário ativa `NIER_NO_FOG=1`. Para comparar a mesma cena com os efeitos originais, use `NIER_NO_FOG=0`. A prova usa o quadro da caixa de correio e o da encosta com a névoa visível. Inclui a reprodução da faixa de água com a cópia e a limpeza de cor combinadas. [Imagens e medições da vila](../evidence/agua-neblina-vila-20261128.md)

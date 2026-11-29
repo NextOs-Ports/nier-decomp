@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,11 +59,12 @@ uint8_t* g_base;
 // determinístico. Assim a função testada pode chamar métodos de objetos de teste.
 constexpr uint32_t kFakeFn = 0x82100000u + 0x52AA08u + 0x100u;  // dentro da reserva de thunks
 constexpr int kFakeCount = 64;
-struct Call { uint32_t target; uint64_t r[8]; uint64_t f[4]; };
+struct Call { uint32_t target; uint64_t r[8]; uint64_t f[4]; uint64_t descriptor; };
 std::vector<Call> g_calls;
 int g_callargs = 6;
 bool g_callret_ptr = false;
 bool g_resample_source = false;
+bool g_range_callback = false;
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
 bool g_nan_payload_ok = false;
@@ -99,6 +101,7 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
   for (int i = 0; i < 4; ++i) c.f[i] = f[i]->u64;
   uint64_t h = 0x9E3779B97F4A7C15ull * (c.target + 1);
   for (int i = 0; i < g_callargs; ++i) h = (h ^ c.r[i]) * 0x100000001B3ull;
+  if (g_range_callback) std::memcpy(&c.descriptor, base + ctx.r5.u32, sizeof(c.descriptor));
   if (g_resample_source) {
     const uint32_t descriptor = ctx.r4.u32;
     const uint32_t object = ctx.r3.u32;
@@ -324,6 +327,7 @@ std::string diff(const State& a, const State& b, int callargs) {
   for (size_t i = 0; i < a.calls.size(); ++i) {
     const Call &x = a.calls[i], &y = b.calls[i];
     if (x.target != y.target) { snprintf(buf, sizeof buf, "chamada %zu: destino 0x%08x vs 0x%08x", i, x.target, y.target); return buf; }
+    if (x.descriptor != y.descriptor) return "descritor de áudio recebido pela chamada";
     for (int k = 0; k < callargs; ++k) if (x.r[k] != y.r[k]) {
       snprintf(buf, sizeof buf, "chamada %zu (0x%08x): r%d original 0x%" PRIx64 " reconstruída 0x%" PRIx64, i, x.target, k + 3, x.r[k], y.r[k]); return buf; }
   }
@@ -491,6 +495,7 @@ int main(int argc, char** argv) {
     g_callargs = callargs;
     g_callret_ptr = spec.count("callret") && spec["callret"].kind == "ptr";
     g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
+    g_range_callback = spec.count("fixture") && spec["fixture"].kind == "range_callback";
     g_nan_payload_ok = spec.count("nan") && spec["nan"].kind == "payload";
     std::mt19937_64 rng(0x4E4945520000ull ^ e.addr);
     int ok = 0, both_fault = 0; std::string err; Timing tm;
@@ -525,6 +530,40 @@ int main(int argc, char** argv) {
         in.r4.u64 = uint32_t(rng());
         const int hit = count > 0 && i % 3 ? int(rng() % count) : -1;
         for (int j = 0; j < count; ++j) put(pos+4+108*j,j == hit || (j == hit+1 && hit>=0 && i%2) ? in.r4.u32 : uint32_t(rng()));
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "range_alias") {
+        switch (i % 6) {
+          case 1: in.r5 = in.r3; break;
+          case 2: in.r6 = in.r3; break;
+          case 3: in.r6 = in.r5; break;
+          case 4: in.r5.u64 = in.r3.u32 + 4; break;
+          case 5: in.r6.u64 = in.r5.u32 + 4; break;
+        }
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "distance_limit" && i % 4 != 0) {
+        // Identity basis, translated origin and query exactly on or beside the sphere.
+        const uint32_t object = kScratch + 0x8000, query = object + 2048;
+        auto put = [&](uint32_t address, float value) {
+          uint32_t bits;
+          std::memcpy(&bits, &value, 4);
+          bits = __builtin_bswap32(bits);
+          std::memcpy(s.data() + address - kScratch, &bits, 4);
+        };
+        in.r3.u64 = object;
+        in.r4.u64 = query;
+        in.f1.f64 = 1.0;
+        put(object + 2016, 2.0f);
+        const unsigned axis = (i / 4) % 3;
+        for (unsigned lane = 0; lane < 4; ++lane) {
+          for (unsigned row = 0; row < 3; ++row)
+            put(object + 96 + row * 16 + lane * 4, float(row == lane));
+          put(object + 384 + lane * 4, 1.0f);
+          put(object + 144 + lane * 4, 2.0f);
+          float point = lane == axis ? 6.0f : 3.0f;
+          if (lane == axis && i % 4 != 1)
+            point = std::nextafter(point, i % 4 == 2 ? 7.0f : 5.0f);
+          put(query + lane * 4, point);
+        }
       }
       if (spec.count("fixture") && spec["fixture"].kind == "matrix_alias") {
         if (i % 4 == 1) in.r3.u64 = in.r4.u32;
