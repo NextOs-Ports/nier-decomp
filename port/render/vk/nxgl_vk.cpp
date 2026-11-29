@@ -3,6 +3,9 @@
 // nxgl: GLES2 (subconjunto do renderizador do NieR) sobre Vulkan. Ver nxgl_vk.h.
 #include "nxgl_vk.h"
 #include "pipeline_cache_file.h"
+#include <thread>
+#include <mutex>
+#include <dirent.h>
 #include <optional>
 #include <cstddef>
 #include <string_view>
@@ -843,6 +846,9 @@ const glslang_resource_t* DefaultResource() {
 
 bool g_glslangReady = false;
 std::string g_spirvCacheDir;
+// Cada arquivo SPIR-V avulso custava ~5-10 ms de espera no cartão (exFAT, pasta com centenas de entradas) no meio do
+// giro da câmera. Uma thread lê a pasta inteira para a memória na abertura (teto 24 MB); o desenho consulta o mapa.
+std::mutex g_spvMutex; std::unordered_map<uint64_t, std::vector<uint32_t>> g_spvMemory;
 std::string SpirvPath(uint64_t key) {
   char name[32]; std::snprintf(name,sizeof name,"/%016llx.spv",(unsigned long long)key);
   return g_spirvCacheDir + name;
@@ -862,6 +868,25 @@ bool ReadSpirv(const std::string& path,std::vector<uint32_t>& out) {
   if (!ok) out.clear();
   return ok;
 }
+void PreloadSpirv() {
+  if (g_spirvCacheDir.empty() || Env("NXGL_NO_SPV_PRELOAD")) return;
+  std::thread([dir = g_spirvCacheDir] {
+    size_t total = 0, files = 0;
+    if (DIR* d = opendir(dir.c_str())) {
+      while (dirent* e = readdir(d)) {
+        const std::string name = e->d_name;
+        if (name.size() != 20 || name.compare(16, 4, ".spv")) continue;
+        std::vector<uint32_t> code;
+        if (!ReadSpirv(dir + "/" + name, code)) continue;
+        total += code.size() * 4; ++files;
+        { std::lock_guard lock(g_spvMutex); g_spvMemory.emplace(std::strtoull(name.substr(0, 16).c_str(), nullptr, 16), std::move(code)); }
+        if (total > (24u << 20)) break;
+      }
+      closedir(d);
+    }
+    std::fprintf(stderr, "[nxgl] shaders em memória: %zu arquivos, %zu KB\n", files, total >> 10);
+  }).detach();
+}
 bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log,
                   StageCode* identity=nullptr) {
   uint64_t key = Fnv(src.data(), src.size(), fragment ? 7 : 3);
@@ -872,7 +897,8 @@ bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& 
   std::string cachePath;
   if (!g_spirvCacheDir.empty()) {
     cachePath=SpirvPath(key);
-    if (ReadSpirv(cachePath,out)) { identify(); return true; }
+    { std::lock_guard lock(g_spvMutex); if (auto it = g_spvMemory.find(key); it != g_spvMemory.end()) out = it->second; }
+    if (!out.empty() || ReadSpirv(cachePath,out)) { identify(); return true; }
   }
   if (!g_glslangReady) { glslang_initialize_process(); g_glslangReady = true; }
   glslang_input_t in{};
@@ -1759,7 +1785,7 @@ void InitDevice() {
     VmaAllocationInfo inf{}; VKCHECK(vmaCreateBuffer(V.vma, &bi, &aci, &g_dummyVb, &g_dummyAlloc, &inf));
     const float v[4] = {0, 0, 0, 1}; std::memcpy(inf.pMappedData, v, 16);
   }
-  if (const char* c = std::getenv("NXGL_SPIRV_CACHE")) g_spirvCacheDir = c;
+  if (const char* c = std::getenv("NXGL_SPIRV_CACHE")) { g_spirvCacheDir = c; PreloadSpirv(); }
   bool mali = V.name.find("Mali") != std::string::npos;
   g_strRenderer = "nxgl Vulkan: " + V.name + (mali ? "" : "");
   g_strVersion = "OpenGL ES 2.0 nxgl-vk";
