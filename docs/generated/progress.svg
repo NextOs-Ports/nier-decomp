@@ -55,8 +55,11 @@
 <circle cx="44" cy="874" r="6" fill="#34d399"/>
 <text x="64" y="880" class="small" >Som, cenário distante e tempos de quadro na vila do Aquário</text>
 <text x="920" y="880" class="small muted" text-anchor="end">Concluído</text>
-<circle cx="44" cy="909" r="6" fill="#475569"/>
-<text x="64" y="915" class="small" >FPS e velocidade medidos no aparelho</text>
-<text x="920" y="915" class="small muted" text-anchor="end">Pendente</text>
+<circle cx="44" cy="909" r="6" fill="#34d399"/>
+<text x="64" y="915" class="small" >Visibilidade da vila e profundidade da margem no Aquário</text>
+<text x="920" y="915" class="small muted" text-anchor="end">Concluído</text>
+<circle cx="44" cy="944" r="6" fill="#475569"/>
+<text x="64" y="950" class="small" >FPS e velocidade medidos no aparelho</text>
+<text x="920" y="950" class="small muted" text-anchor="end">Pendente</text>
 <text x="36" y="830" class="small muted" >Cobertura de código e marcos não equivalem a porcentagem da campanha.</text>
 </svg>

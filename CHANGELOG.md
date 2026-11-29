@@ -2,6 +2,8 @@
 
 ## 2026-11-28
 
+- O atalho do Aquário desliga a neblina de distância e a névoa junto ao chão da vila. O passe da água conserva a profundidade do terreno quando a cópia da cor inclui uma limpeza de cor.
+
 - O volume HDMI do NieR tem um perfil próprio no Aquário. No 132, o perfil guarda +9 dB nos seis canais do jogo.
 
 - O Aquário preserva a muralha distante da vila. O mixer entrega a música com menos cortes e o renderizador reduz as esperas entre quadros. O novo banco de comparação registra FPS e tempos de apresentação na saída HDMI.

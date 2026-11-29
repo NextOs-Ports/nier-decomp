@@ -26,6 +26,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Aquário Vulkan, entrada na vila e controle após o diálogo | done | [registro](../../evidence/vila-vulkan-20261128.md) |
 | Cores, materiais e movimento na vila em Vulkan | done | [registro](../../evidence/vila-cor-fps-20261128.md) |
 | Som, cenário distante e tempos de quadro na vila do Aquário | done | [registro](../../evidence/som-fps-vila-20261128.md) |
+| Visibilidade da vila e profundidade da margem no Aquário | done | [registro](../../evidence/agua-neblina-vila-20261128.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

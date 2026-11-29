@@ -12,6 +12,7 @@
     {"id": "vila-vulkan", "label": "Aquário Vulkan, entrada na vila e controle após o diálogo", "status": "done", "evidence": "evidence/vila-vulkan-20261128.md"},
     {"id": "vila-cor", "label": "Cores, materiais e movimento na vila em Vulkan", "status": "done", "evidence": "evidence/vila-cor-fps-20261128.md"},
     {"id": "vila-som-fps", "label": "Som, cenário distante e tempos de quadro na vila do Aquário", "status": "done", "evidence": "evidence/som-fps-vila-20261128.md"},
+    {"id": "vila-neblina", "label": "Visibilidade da vila e profundidade da margem no Aquário", "status": "done", "evidence": "evidence/agua-neblina-vila-20261128.md"},
     {"id": "performance", "label": "FPS e velocidade medidos no aparelho", "status": "pending", "evidence": null}
   ]
 }

@@ -87,6 +87,9 @@ int main() {
     GuestShader vs,ps;Cmd draw;draw.kind=Kind::Draw;draw.state=0;draw.vs=&vs;draw.ps=&ps;
     frame.cmds={draw,cmd};g_frames.store(1);PlanDirectPasses(frame);
     if(!g_resolveDirect[1]||g_redirects[0].skip||g_redirects[0].w!=int(size)||g_redirects[0].h!=int(size))return 11;
+    frame.cmds[1].flags = 0x100;
+    PlanDirectPasses(frame);
+    if (g_resolveDirect[1] || g_resolveKeep[1] != 2) return 20;
   }
   // The village clears a shadow surface and resolves it before drawing any casters.
   // Exercise that order on a new target, with distinct rectangles for color and depth.
@@ -147,6 +150,13 @@ int main() {
   frame.cmds[2].hasRect = true;
   PlanDirectPasses(frame);
   if (g_resolveKeep[0] != 1) return 17;
+  colorRead.flags = 0x100;
+  frame.cmds = {colorRead, cmd};
+  PlanDirectPasses(frame);
+  if (g_resolveKeep[0] != 2 || g_resolveDirect[0]) return 18;
+  frame.cmds[0].flags |= 0x200;
+  PlanDirectPasses(frame);
+  if (g_resolveKeep[0] != 0) return 19;
   GLenum error=glGetError();
   eglMakeCurrent(g_eglDisplay,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
   eglDestroyContext(g_eglDisplay,g_eglContext);eglDestroySurface(g_eglDisplay,g_eglSurface);eglTerminate(g_eglDisplay);

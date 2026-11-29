@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Água e neblina da vila em 28/11/2026
+
+O atalho do Aquário ativa `NIER_NO_FOG=1`. Para comparar a mesma cena com os efeitos originais, use `NIER_NO_FOG=0`. A prova usa o quadro da caixa de correio e o da encosta com a névoa visível. Inclui a reprodução da faixa de água com a cópia e a limpeza de cor combinadas. [Imagens e medições da vila](../evidence/agua-neblina-vila-20261128.md)
+
 ## Som e fluidez no Aquário em 28/11/2026
 
 Na entrega instalada, a caixa de correio passou de 15,01 para 17,28 FPS e o percurso de 74 s passou de 18,34 para 20,20 FPS. O monitor HDMI registrou seis cortes de pelo menos 1 ms na amostra final de 11,15 s. O lançador Vulkan do 132 usa a espera por evento no plugin, o mixer em prioridade `nice -10`, pacotes de áudio espaçados em pelo menos 5 ms e teto de dois vblanks. No quadro reproduzido junto ao rio, o corte por distância apagava a muralha e parte do morro. O banco de replay e o roteiro com o slot da vila ficam no HD de projetos. [Comparação no HDMI e identidade da entrega](../evidence/som-fps-vila-20261128.md)

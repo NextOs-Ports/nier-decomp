@@ -162,6 +162,7 @@ struct Cmd {
   bool hasRect = false;
   bool up = false;  // BeginVertices (2D/UI); falso = DrawVertices/DrawIndexedVertices
   int skinJob = -1;  // índice em Frame::skinJobs (skinning na CPU iniciado na captura)
+  bool omitGroundMist = false;
   uint8_t level = 0;  // Resolve: nível de mip do destino
   uint8_t prim = 0;         // primitiva Xenos original (perfil)
   GLenum mode = GL_TRIANGLES;  // tiras da Xenos viram GL_TRIANGLE_STRIP (reinício = triângulos degenerados): 1/3 dos índices
@@ -1091,6 +1092,31 @@ std::string RelSkinSource(const std::string& src, int base) {
   out.append(src, last, std::string::npos);
   return out;
 }
+bool NoVillageFog() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("NIER_NO_FOG");
+    return value && std::strcmp(value, "1") == 0;
+  }();
+  return enabled;
+}
+// Materiais da vila com a curva de neblina 1 - exp(-max(distância, altura)).
+// A constante final fica no shader para que o compilador elimine a curva.
+void DisableVillageFog(std::string& source, uint64_t shaderKey) {
+  static constexpr uint64_t materials[] = {
+      0x170a5addf3d9ca2full, 0x176e6a0b3383c36full, 0x29fb94c5ecd28fdaull,
+      0x41e815f73bb44c7eull, 0x48231ff5872c1c2dull, 0x4eeabebc9cda8f5bull,
+      0x6e17975a94b4b82bull, 0x70551b3bd82b0074ull, 0x7c3c8971b85ea1a4ull,
+      0x7d76ef08bea98a84ull, 0x7f7a7ad49784e0baull, 0x867f0076baf98be5ull,
+      0x8f6396be66bad7bbull, 0x9e4ebe95e308f87aull, 0xa5665963160e8428ull,
+      0xb5a2e9a691675e5bull, 0xb91795dac3967b14ull, 0xbcb21cb904ed0b5eull,
+      0xc814d8670c79025full, 0xd9d128c469889cd2ull, 0xdef81d84abe8de2eull,
+      0xeb321149d5297f55ull,
+  };
+  if (!std::binary_search(std::begin(materials), std::end(materials), shaderKey)) return;
+  constexpr char opacity[] = "clamp(sa - sb, 0.0, 1.0)";
+  const size_t at = source.find(opacity, source.find("float sr = exp2(sa);"));
+  if (at != std::string::npos) source.replace(at, sizeof(opacity) - 1, "0.0");
+}
 // Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
 constexpr uint64_t kCompositionPs = 0x7103C46AF19A86E9ull;
@@ -1175,6 +1201,7 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   std::vector<std::pair<int, int>> vtfSlots;
   static bool noVtf = std::getenv("NIER_NO_VTF") != nullptr;  // A/B na Mali: textura no VS devolve 0 (sem índice dinâmico de uniformes)
   std::string vsBase = relBase >= 0 ? RelSkinSource(vs->source, relBase) : vs->source;
+  if (NoVillageFog()) DisableVillageFog(vsBase, vs->key);
   std::string vsSource = ScalarizeRegisters(StripUnusedVaryings((vs->textureMask && !noVtf) ? EmulateVertexTextures(vsBase, vs, vtfSlots) : vsBase, flat ? 0xFF : ps->inputMask));
   if (skinConst > 0) {
     // skinning na CPU: atributo de índices de osso = 0, pesos = (1,0,0,0); o resto do VS fica igual (paleta identidade)
@@ -1408,7 +1435,7 @@ void PrepareFrameStreams(Frame& frame) {
   auto aligned = [](size_t size) { return (size + 15) & ~size_t(15); };
   // Freeze promotion decisions for the entire frame before any draw is issued.
   for (auto& c : frame.cmds) {
-    if (c.kind != Kind::Draw) continue;
+    if (c.kind != Kind::Draw || c.omitGroundMist) continue;
     c.residentInputs = 0;
     for (uint32_t i = 0; i < c.inputCount; ++i) {
       const auto& data = c.vertexData[i];
@@ -1423,7 +1450,7 @@ void PrepareFrameStreams(Frame& frame) {
   }
   g_streamVertices.resize(vertexBytes); g_streamIndices.resize(indexBytes);
   for (const auto& c : frame.cmds) {
-    if (c.kind != Kind::Draw) continue;
+    if (c.kind != Kind::Draw || c.omitGroundMist) continue;
     for (uint32_t i = 0; i < c.inputCount; ++i) if (!(c.residentInputs & (1u << i))) {
       const auto& data = c.vertexData[i];
       std::memcpy(g_streamVertices.data() + c.streamInputs[i], data ? data->bytes.data() : frame.blob.data() + c.inputs[i],
@@ -2669,7 +2696,13 @@ void PlanDirectPasses(const Frame& f) {
   g_resolveKeep.assign(f.cmds.size(), 0);
   for (size_t i = 0; i < f.cmds.size(); ++i) {
     const Cmd& c = f.cmds[i];
-    if (c.kind != Kind::Resolve || (c.flags & 4) || (c.flags & 0x300)) continue;
+    if (c.kind != Kind::Resolve || (c.flags & 4)) continue;
+    // An inline color clear belongs to the source after its color was resolved.
+    // The next water draw and depth resolve still use the terrain depth there.
+    if (c.flags & 0x300) {
+      if (c.fetch != SIZE_MAX && (c.flags & 0x300) == 0x100) g_resolveKeep[i] = 2;
+      continue;
+    }
     uint64_t srcKey = TargetKeyOf(f.blob.data() + c.state);
     for (size_t j = i + 1; j < f.cmds.size(); ++j) {
       const Cmd& n = f.cmds[j];
@@ -2702,7 +2735,8 @@ void PlanDirectPasses(const Frame& f) {
     uint64_t srcKey = TargetKeyOf(state);
     auto& draws = open[srcKey];
     if (c.flags & 4) continue;  // Resolve de profundidade: não fecha o passe nem redireciona
-    if (c.fetch != SIZE_MAX && !draws.empty()) {
+    // A redirected pass has a separate depth attachment.
+    if (c.fetch != SIZE_MAX && !draws.empty() && (c.flags & 0x300) != 0x100) {
       auto t = xenos::DecodeFetch(f.blob.data() + c.fetch);
       int x0, y0, w, h; ResolveRect(c, t, x0, y0, w, h);
       uint32_t guestPitch = std::max<uint32_t>(BE32(Field(state, kSurfaceInfo)) & 0x3FFF, 1);
@@ -3297,6 +3331,29 @@ bool LoadFrameDump(const char* path, Frame& frame) {
   std::fprintf(stderr, "[nier-bench] dump %s: %zu comandos, %zu shaders, %zu buffers, %zu jobs, %llu páginas, interno %dx%d%s\n", path, frame.cmds.size(), shaders.size(), payloads.size(), frame.skinJobs.size(), (unsigned long long)np, g_config.renderWidth, g_config.renderHeight, r.ok ? "" : " (TRUNCADO)");
   return r.ok;
 }
+// O atlas de efeitos também contém faíscas e golpes. A névoa baixa da vila usa
+// seis células contíguas na segunda linha e uma tinta verde-acinzentada.
+bool IsVillageGroundMist(const Frame& frame, const Cmd& c) {
+  if (!c.vs || c.vs->key != 0x9361005ec29c601cull || !c.ps || c.ps->key != 0x71a4ad8eff6de127ull ||
+      c.prim != 13 || c.inputCount != 6 || !c.vertexCount) return false;
+  const auto atlas = xenos::DecodeFetch(Field(frame.blob.data() + c.state, kFetchConstants));
+  if (atlas.width != 2048 || atlas.height != 2048 || atlas.format != xenos::kDXT5) return false;
+  float color[4];
+  if (c.vertexData[2]) {
+    if (!FirstVertex(c.vertexData[2], color)) return false;
+  } else if (c.inputs[2]) {
+    std::memcpy(color, frame.blob.data() + c.inputs[2], sizeof(color));
+  } else return false;
+  if (std::fabs((color[1] - color[0]) - 2.0f / 255.0f) > 0.0001f) return false;
+  auto decoded = FloatsFor(c.vertexData[1], c.vertexCount);
+  const float* uv = decoded ? decoded->data() : nullptr;
+  if (!uv && c.inputs[1]) uv = reinterpret_cast<const float*>(frame.blob.data() + c.inputs[1]);
+  if (!uv) return false;
+  for (uint32_t n = 0; n < c.vertexCount; ++n, uv += 4) {
+    if (!(uv[0] >= 7.0f / 16 && uv[0] < 13.0f / 16 && uv[1] >= 1.0f / 16 && uv[1] < 2.0f / 16)) return false;
+  }
+  return true;
+}
 uint32_t ReplayFrameCore(Frame& work) {
   g_mainTarget = 0;
   for (auto& [k, t] : g_targets) t.pendingClears.clear();  // limpeza pendente não atravessa o quadro
@@ -3304,8 +3361,10 @@ uint32_t ReplayFrameCore(Frame& work) {
   { static uint32_t n = 0; g_covFrame = (n++ & 7) == 0; }
   uint32_t frameDraws = 0;
   g_frameSampled.clear();
-  for (const Cmd& c : work.cmds) {
+  for (Cmd& c : work.cmds) {
     if (c.kind != Kind::Draw || !c.ps) continue;
+    c.omitGroundMist = NoVillageFog() && IsVillageGroundMist(work, c);
+    if (c.omitGroundMist) continue;
     const uint8_t* st = work.blob.data() + c.state;
     for (int t = 0; t < 32; ++t)
       if (c.ps->textureMask & (1u << t)) {
@@ -3318,6 +3377,7 @@ uint32_t ReplayFrameCore(Frame& work) {
   for (size_t oi = 0; oi < g_order.size(); ++oi) {
     size_t i = g_order[oi];
     const Cmd& c = work.cmds[i];
+    if (c.omitGroundMist) continue;
     if (c.kind == Kind::Resolve && g_abMode == 3) continue;
     if (g_runOpen && c.kind != Kind::Draw) RunClose(work);
     if (c.kind == Kind::Resolve && std::getenv("NIER_TRACE_RESOLVE")) { static int n = 0; if (n++ < 40) { auto tf = c.fetch != SIZE_MAX ? xenos::DecodeFetch(work.blob.data() + c.fetch) : xenos::TextureFetch{}; const uint8_t* st = work.blob.data() + c.state; std::fprintf(stderr, "[nier-resolve-trace] cmd %zu flags %08X argb %08X destino base %08X %ux%u fmt %u | origem surf %08X color %08X | direto %d mantém %d\n", i, c.flags, c.argb, tf.base, tf.width, tf.height, unsigned(tf.format), BE32(Field(st, kSurfaceInfo)), BE32(Field(st, kColorInfo)), int(g_resolveDirect[i]), int(g_resolveKeep[i])); } }
