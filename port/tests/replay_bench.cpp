@@ -30,6 +30,20 @@ int main(int argc, char** argv) {
     ++g_frames;
     if (g_frames.load() % 60 == 0) { TrimBufferObjects(); TrimClusters(); }
   };
+  if (std::getenv("NIER_BENCH_PREFETCH")) {  // entrega as texturas do quadro à thread auxiliar e espera: prova de igualdade e do custo na thread de desenho
+    size_t asked = 0; auto t0 = Clock::now();
+    for (const auto& c : frame.cmds) if (c.kind == Kind::Draw && c.ps) for (uint32_t m = c.ps->textureMask; m; m &= m - 1) {
+      const uint8_t* f = Field(frame.blob.data() + c.state, kFetchConstants + 24 * std::countr_zero(m));
+      const auto t = nier::xenos::DecodeFetch(f);
+      if ((BE32(f) & 3) == 2 && PrefetchFormat(t)) { Prefetch().Ask(t); ++asked; }
+    }
+    Prefetch().Drain();
+    std::fprintf(stderr, "[nier-bench] prefetch: %zu pedidos, auxiliar %.1f ms\n", asked, Ms(t0, Clock::now()));
+  }
+  one(); glFinish();
+  std::fprintf(stderr, "[nier-bench] 1º quadro: texturas %.1f ms (hash %.1f decod %.1f envio %.1f)", g_textureMs, g_sigMs, g_decodeMs, g_uploadMs);
+  if (PrefetchOn()) std::fprintf(stderr, "; usadas %llu mudadas %llu sem tempo %llu", (unsigned long long)Prefetch().used, (unsigned long long)Prefetch().stale, (unsigned long long)Prefetch().inlineDone);
+  std::fprintf(stderr, "\n");
   for (int k = 0; k < 40; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
   if (std::getenv("NIER_BENCH_NEAR")) {  // por VS: vértices únicos se cada atributo fosse ignorado ou quantizado
     struct Row { uint64_t used = 0, exact = 0, pos = 0; uint64_t q[4]{}; std::map<int, uint64_t> without; std::string fmt; };

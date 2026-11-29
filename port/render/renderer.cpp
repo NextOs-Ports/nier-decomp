@@ -15,6 +15,7 @@
 #include "texture_gamma.h"
 #include "texture_hdr8.h"
 #include "constant_lod.h"
+#include "texture_prefetch.h"
 #include "vertex_cache.h"
 #include "cluster_visibility.h"
 #include "third_party/meshoptimizer/meshoptimizer.h"
@@ -604,7 +605,7 @@ Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
 // Conferência de mudança com recuo (regime ≤ 1 ms/quadro na Mali): textura que não muda é conferida a cada
 // 2, 4, … 64 quadros; a que já mudou alguma vez, no máximo a cada 8 (texto novo aparece em < 0,3 s a 30 fps);
 // a que muda sempre (planos de vídeo) volta a ser conferida todo quadro.
-struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull, capturedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; bool linearRgb = false; };
+struct Texture { uint32_t bytes = 0; std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull, capturedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; bool linearRgb = false; };
 struct GuestTextureKey {
   uint64_t surface, layout; uint32_t mip;
   bool operator==(const GuestTextureKey&) const = default;
@@ -627,15 +628,20 @@ GLuint g_white = 0;
 // Only guest-backed textures can be reconstructed here. Render targets keep their own lifetime.
 void TrimGuestTextures(uint64_t frame) {
   if (frame % 60 != 0) return;
-  size_t removed = 0;
-  for (auto it = g_textures.begin(); it != g_textures.end();) {
-    if (frame - it->second.lastUsed <= 120) {
-      ++it;
-      continue;
-    }
+  // Textura fora da tela fica guardada até NIER_TEX_KEEP_MB de ociosas (padrão 0, a provar no aparelho): girar a câmera e voltar não
+  // redecodifica. Passou do orçamento, sai a mais antiga. 0 = regra antiga (some com 120 quadros sem uso).
+  static const size_t keep = (std::getenv("NIER_TEX_KEEP_MB") ? size_t(std::atoi(std::getenv("NIER_TEX_KEEP_MB"))) : 64u) << 20;
+  std::vector<std::pair<uint64_t, GuestTextureKey>> idle; size_t idleBytes = 0;
+  for (auto& [k, t] : g_textures) if (frame - t.lastUsed > 120) { idle.push_back({t.lastUsed, k}); idleBytes += t.bytes; }
+  if (idleBytes <= keep && idle.size() < 1024) return;
+  std::sort(idle.begin(), idle.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  size_t removed = 0, left = idle.size();
+  for (auto& [used, k] : idle) {
+    if (idleBytes <= keep && left < 1024) break;
+    auto it = g_textures.find(k);
     if (it->second.id) glDeleteTextures(1, &it->second.id);
-    it = g_textures.erase(it);
-    ++removed;
+    idleBytes -= std::min<size_t>(idleBytes, it->second.bytes); --left;
+    g_textures.erase(it); ++removed;
   }
   if (removed) std::fprintf(stderr, "[nier-texturas] descartadas %zu, restantes %zu\n", removed, g_textures.size());
 }
@@ -659,6 +665,12 @@ uint64_t Signature(uint32_t base, uint32_t span, bool sampled = false) {
   }
   return h;
 }
+
+uint64_t PrefetchSignature(uint32_t base, uint32_t span) { return Signature(base, span); }
+bool PrefetchOn() { static const bool on = std::getenv("NIER_TEX_PREFETCH") && std::atoi(std::getenv("NIER_TEX_PREFETCH")); return on; }
+prefetch::Prefetcher& Prefetch() { static auto* p = new prefetch::Prefetcher(Physical, PrefetchSignature); return *p; }
+// Formatos que passam pelo decodificador genérico (k8 e 16 bits expandidos têm caminho próprio e mudam todo quadro).
+bool PrefetchFormat(const xenos::TextureFetch& t) { return xenos::Supported(t.format) && t.dimension == 1 && t.format != xenos::k8 && t.format != xenos::k248 && t.format != xenos::k16161616Expand && t.width * t.height >= 1024; }
 
 GLuint White() {
   if (!g_white) {
@@ -823,11 +835,16 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
       glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,(pot||t.clampX>=2)?wrap[std::min(t.clampX,2u)]:GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,(pot||t.clampY>=2)?wrap[std::min(t.clampY,2u)]:GL_CLAMP_TO_EDGE);
     }
-    tex.hdrGain=planes.gain;tex.hdrBias=planes.bias;tex.glFormat=GL_RGBA;++tex.uploads;tex.signature=sig;
+    tex.bytes=t.width*t.height*4/3*4;tex.hdrGain=planes.gain;tex.hdrBias=planes.bias;tex.glFormat=GL_RGBA;++tex.uploads;tex.signature=sig;
     if(fresh)std::fprintf(stderr,"[nier-hdr8] %08X %ux%u gain %g %g %g %g bias %g %g %g %g mips%zu\n",t.base,t.width,t.height,planes.gain[0],planes.gain[1],planes.gain[2],planes.gain[3],planes.bias[0],planes.bias[1],planes.bias[2],planes.bias[3],planes.levels.size());
     g_uploadMs+=std::chrono::duration<double,std::milli>(Clock::now()-tu).count();return tex.id;
   }
-  if (!la && !lum && !xenos::DecodeLevel0(Physical, t, g_pixels)) { Skip("decodificação de textura (branco)"); return tex.id ? tex.id : White(); }
+  std::shared_ptr<prefetch::Result> pre;
+  if (PrefetchOn() && PrefetchFormat(t)) {
+    pre = Prefetch().Take(t, sig, mipCount);
+    if (pre) g_pixels.swap(pre->rgba);
+  }
+  if (!pre && !la && !lum && !xenos::DecodeLevel0(Physical, t, g_pixels)) { Skip("decodificação de textura (branco)"); return tex.id ? tex.id : White(); }
   if (const char* dump = std::getenv("NIER_DUMP_TEXTURES"); dump && !la && !lum && tex.uploads < 3) {  // diagnóstico
     char name[160];
     std::snprintf(name, sizeof name, "%s/tex_%08X_%ux%u_f%u_u%u.ppm", dump, t.base, t.width, t.height, t.format, tex.uploads);
@@ -896,7 +913,8 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   }
   const bool pot = (t.width & (t.width - 1)) == 0 && (t.height & (t.height - 1)) == 0;
   std::vector<xenos::MipPixels> authored;
-  for (unsigned level = 0; level < mipCount; ++level) {
+  if (pre && mipCount) authored = std::move(pre->mips);
+  else for (unsigned level = 0; level < mipCount; ++level) {
     const auto& region = mipRegions[level];
     auto& m = authored.emplace_back();
     m.width = region.fetch.width; m.height = region.fetch.height;
@@ -946,6 +964,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   tex.linearRgb = linear;
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   tex.glFormat = glFormat;
+  tex.bytes = t.width * t.height * 4 / 3 * 4;
   ++tex.uploads;
   g_uploadMs += std::chrono::duration<double, std::milli>(Clock::now() - tu).count();
   const bool pointMin = filters != 255 && ((filters >> 2) & 3) == 0;
@@ -4175,6 +4194,10 @@ void RenderThread() {
     last = now;
     uint64_t n = ++g_frames;
     TrimGuestTextures(n);
+    if (PrefetchOn()) {
+      Prefetch().Frame();
+      if (n % 600 == 0) { auto& p = Prefetch(); std::fprintf(stderr, "[nier-prefetch] usadas %llu, mudadas %llu, sem tempo %llu, esperadas %llu\n", (unsigned long long)p.used, (unsigned long long)p.stale, (unsigned long long)p.inlineDone, (unsigned long long)p.waited); }
+    }
     // Janela de log: 120 quadros ou 5 s, o que vier primeiro (a 1 fps no 3D, 120 quadros misturavam tudo);
     // médias divididas pelo número real de quadros da janela.
     static Clock::time_point windowStart = Clock::now(); static uint64_t windowFirst = 0;
@@ -4561,6 +4584,25 @@ void EndMaterialPass(uint32_t device) {
   it->second.present.reset();
 }
 
+// Fetch constants novas do desenho vão para a thread auxiliar. Tabela direta de 2.048 entradas: repetida custa uma comparação.
+void AskTextures(const uint8_t* state, uint32_t mask) {
+  struct Seen { uint64_t a, b, c; uint32_t frame; };
+  static std::vector<Seen> seen(2048);
+  const uint32_t now = uint32_t(g_presented.load());
+  for (; mask; mask &= mask - 1) {
+    const uint8_t* f = Field(state, kFetchConstants + 24 * std::countr_zero(mask));
+    uint64_t w[3]; std::memcpy(w, f, 24);
+    Seen& e = seen[((w[0] ^ (w[1] << 7) ^ w[2]) * 0x9E3779B97F4A7C15ull) >> 53];
+    const bool same = e.a == w[0] && e.b == w[1] && e.c == w[2] && now - e.frame < 120;
+    e.frame = now;
+    if (same) continue;
+    e.a = w[0]; e.b = w[1]; e.c = w[2];
+    if ((BE32(f) & 3) != 2) continue;
+    const auto t = xenos::DecodeFetch(f);
+    if (PrefetchFormat(t)) Prefetch().Ask(t);
+  }
+}
+
 void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32_t startIndex, uint32_t count, bool indexed) {
   RecordTimer recordTimer;
   static uint64_t calls = 0;
@@ -4578,6 +4620,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   c.state = AppendDrawState(g_building, state, c.vs, c.ps);
   ApplyMaterialConstants(device, g_building.blob.data() + c.state);
   recordTimer.Mark(1);
+  if (PrefetchOn()) AskTextures(g_building.blob.data() + c.state, c.ps->textureMask);
   const uint8_t* copy = g_building.blob.data() + c.state;
   g_srcIndices.clear();
   int64_t first = 0;
