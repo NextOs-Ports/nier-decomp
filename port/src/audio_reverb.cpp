@@ -23,7 +23,10 @@ inline float ldf(const uint8_t* b, uint32_t a) { uint32_t v = ld32(b, a); float 
 inline void st32(uint8_t* b, uint32_t a, uint32_t v) { v = __builtin_bswap32(v); std::memcpy(b + a, &v, 4); }
 inline void stf(uint8_t* b, uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); st32(b, a, v); }
 inline double rf(double v) { return static_cast<double>(static_cast<float>(v)); }
-inline double mul(double a, double b) { return rf(a * b); }
+// Produto ou soma de dois valores float arredondado a float: calcular em double e arredondar dá o mesmo resultado que a
+// operação direta em float (53 >= 2*24+2 bits; arredondamento duplo inócuo), então o caminho rápido usa float e
+// economiza as conversões no A35. As fma continuam em double (a soma em double é que define o resultado).
+inline double mul(double a, double b) { return double(float(a) * float(b)); }
 inline double fmadds(double a, double b, double c) { return rf(a * b + c); }
 inline double fmsubs(double a, double b, double c) { return rf(a * b - c); }
 inline double fnmsubs(double a, double b, double c) { return rf(-(a * b - c)); }
@@ -50,15 +53,15 @@ struct Comb {
     const uint32_t read_pos = ((index - delay) + 1) & mask;
     const double lp_prev2 = lp2, lp_prev1 = lp1, ap_prev1 = ap1, ap_prev0 = ap0;
     const double delayed = ldf(b, ring + read_pos * 4);
-    const double acc1 = fmadds(b0, delayed, rf(b2 * lp_prev2));
+    const double acc1 = fmadds(b0, delayed, double(float(b2) * float(lp_prev2)));
     lp2 = float(lp_prev1); lp1 = float(delayed); ap1 = float(ap_prev0);
     const double acc2 = fmadds(b1, lp_prev1, acc1);
     const double acc3 = fnmsubs(a2, ap_prev1, acc2);
     const double out = fnmsubs(a1, ap_prev0, acc3);
     ap0 = float(out);
-    const double scaled = rf(scale * out);
+    const double scaled = double(float(scale) * float(out));
     index = (index + 1) & mask;
-    stf(b, ring + index * 4, float(rf(scaled + input)));
+    stf(b, ring + index * 4, float(scaled) + float(input));
     return delayed;
   }
   void store(uint8_t* b) const {
@@ -111,7 +114,7 @@ void Block(uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2,
     const double a3 = mul(t[1], mA), a2 = mul(t[1], mB);
     const double b6 = fmsubs(t[0], mC, a3);
     const double b5 = fmadds(t[6], mD, a2);
-    const double b4 = rf(b6 + t[2]);
+    const double b4 = double(float(b6) + float(t[2]));
     const double b3 = fmadds(t[8], mE, b5);
     const double b2 = fnmsubs(t[3], mB, b4);
     const double b0 = fmadds(t[5], mF, b3);
@@ -126,7 +129,7 @@ void Block(uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2,
     const double left = fmadds(t[4], mH, m1);
     const float leftF = float(left);
     stf(b, out0 + o, leftF);
-    const double right = rf(c0 + t[2]);
+    const double right = double(float(c0) + float(t[2]));
     stf(b, out1 + o, float(right));
     stf(b, out2 + o, float(-right));
     stf(b, out3 + o, -ldf(b, out0 + o));  // relê out0 como o original (cobre out3 == out0)
