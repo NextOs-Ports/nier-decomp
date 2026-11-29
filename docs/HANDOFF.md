@@ -1,5 +1,14 @@
 # Continuação do NieR de Xbox 360
 
+## Equipe dos 30 FPS em 29/11/2026, 14h–17h (branch equipe/integra-20261129)
+
+O 132 está com `nier` `70df7849`, que soma a lógica declarada, a colisão compacta, o índice de materiais e o reverb em
+blocos. O anterior está em `rollback-e30-9475fb43`. Na bancada a 400 MHz, a média de dois pares foi 27,3 / 26,7 / 22,1 /
+27,6, contra 27,1 / 26,0 / 22,1 / 27,3, com 18 % menos quadros acima de 50 ms. O giro continua perto de 22 e a meta de 30 não foi
+atingida: os quatro núcleos estão a ~83 %, e o teto é a CPU total. A régua (400 MHz pelo estado 4 do resfriamento da
+GPU; o estado 6 trava o aparelho), os números e os próximos passos estão em
+[equipe30-20261129](../evidence/equipe30-20261129.md). Equipe, régua e fechos de cada frente: `ports_compile/nier-team/e30/`.
+
 ## Movimento e som em 29/11/2026
 
 O lançador liga `NIER_DT_SMOOTH=1` (passo do jogo suavizado em `port/src/timing_probe.cpp`, soma igual ao tempo real), `NIER_SHADOW_RATE=1` (sombra em todo quadro) e carrega `libnier-audio.so` por `LD_PRELOAD` com `NIER_AUDIO_GAIN=2` (`tools/nextos/audio_gain.c`: estéreo em float, dobro do volume, limitador). A biblioteca é compilada à parte com o GCC do toolchain do NextOS (`-O3 -mcpu=cortex-a35 -shared -fPIC`) e fica ao lado do executável; sem ela o jogo abre com o volume antigo. A política de threads escolhe a lógica pela thread de jogo mais pesada e estável; mixagem e desenho se declaram e ficam fora da disputa. Falta medir som e movimento fora da vila: na partida do dono, com a versão anterior, havia de 34 a 51 buracos de som em 25 s numa área a 19 quadros/s. [Medições](../evidence/movimento-som-20261129.md)
