@@ -2571,7 +2571,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
     // conflicting instruction modes retain the historical behavior.
     if (guestFilters && instruction < 64 &&
         (sampled.format == xenos::kDXT1 || sampled.format == xenos::kDXT3 ||
-         sampled.format == xenos::kDXT5 || sampled.format == xenos::k8888)) {
+         sampled.format == xenos::kDXT5 || sampled.format == xenos::kCTX1 || sampled.format == xenos::k8888)) {
       unsigned mode = 0;
       for (unsigned shift : {0u,2u,4u}) {
         unsigned f = (instruction >> shift) & 3;

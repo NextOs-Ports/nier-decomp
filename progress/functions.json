@@ -6632,11 +6632,15 @@
    "address": 2182191032,
    "size": 200,
    "name": "sub_821197B8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182191232,
@@ -6662,11 +6666,15 @@
    "address": 2182191728,
    "size": 200,
    "name": "sub_82119A70",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182191928,
@@ -6696,11 +6704,15 @@
    "address": 2182192368,
    "size": 200,
    "name": "sub_82119CF0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182192568,
@@ -6730,11 +6742,15 @@
    "address": 2182193008,
    "size": 200,
    "name": "sub_82119F70",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182193208,
@@ -6798,11 +6814,15 @@
    "address": 2182194288,
    "size": 200,
    "name": "sub_8211A470",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182194488,
@@ -6900,11 +6920,15 @@
    "address": 2182197136,
    "size": 200,
    "name": "sub_8211AF90",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182197336,
@@ -6934,11 +6958,15 @@
    "address": 2182197920,
    "size": 200,
    "name": "sub_8211B2A0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182198120,
@@ -21369,11 +21397,15 @@
    "address": 2182563936,
    "size": 200,
    "name": "sub_82174860",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182564136,
@@ -21523,11 +21555,15 @@
    "address": 2182566344,
    "size": 200,
    "name": "sub_821751C8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182566544,
@@ -21645,11 +21681,15 @@
    "address": 2182568448,
    "size": 200,
    "name": "sub_82175A00",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182568648,
@@ -21758,11 +21798,15 @@
    "address": 2182572104,
    "size": 200,
    "name": "sub_82176848",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182572304,
@@ -22052,11 +22096,15 @@
    "address": 2182578088,
    "size": 200,
    "name": "sub_82177FA8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2182578288,
@@ -40184,11 +40232,15 @@
    "address": 2183132664,
    "size": 200,
    "name": "sub_821FF5F8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183132864,
@@ -40314,11 +40366,15 @@
    "address": 2183134664,
    "size": 200,
    "name": "sub_821FFDC8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183134864,
@@ -40445,11 +40501,15 @@
    "address": 2183136808,
    "size": 200,
    "name": "sub_82200628",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 200,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/ascending_slots.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183137008,
@@ -53891,21 +53951,29 @@
    "address": 2183583824,
    "size": 368,
    "name": "sub_8226D850",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183584192,
    "size": 368,
    "name": "sub_8226D9C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183584560,
@@ -53973,11 +54041,15 @@
    "address": 2183585544,
    "size": 368,
    "name": "sub_8226DF08",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183585912,
@@ -53997,11 +54069,15 @@
    "address": 2183586296,
    "size": 368,
    "name": "sub_8226E1F8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183586664,
@@ -54565,11 +54641,15 @@
    "address": 2183603424,
    "size": 368,
    "name": "sub_822724E0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183603792,
@@ -55093,21 +55173,29 @@
    "address": 2183619904,
    "size": 368,
    "name": "sub_82276540",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183620272,
    "size": 368,
    "name": "sub_822766B0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183620640,
@@ -55133,11 +55221,15 @@
    "address": 2183621240,
    "size": 368,
    "name": "sub_82276A78",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183621608,
@@ -55163,11 +55255,15 @@
    "address": 2183622344,
    "size": 368,
    "name": "sub_82276EC8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183622712,
@@ -55949,11 +56045,15 @@
    "address": 2183645120,
    "size": 368,
    "name": "sub_8227C7C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183645488,
@@ -56987,11 +57087,15 @@
    "address": 2183676488,
    "size": 368,
    "name": "sub_82284248",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183676856,
@@ -57021,11 +57125,15 @@
    "address": 2183677616,
    "size": 368,
    "name": "sub_822846B0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183677984,
@@ -57143,11 +57251,15 @@
    "address": 2183681576,
    "size": 368,
    "name": "sub_82285628",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183681944,
@@ -57167,11 +57279,15 @@
    "address": 2183682328,
    "size": 368,
    "name": "sub_82285918",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183682696,
@@ -58171,11 +58287,15 @@
    "address": 2183716848,
    "size": 368,
    "name": "sub_8228DFF0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183717216,
@@ -58753,31 +58873,43 @@
    "address": 2183729312,
    "size": 368,
    "name": "sub_822910A0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183729680,
    "size": 368,
    "name": "sub_82291210",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183730048,
    "size": 368,
    "name": "sub_82291380",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183730416,
@@ -58849,21 +58981,29 @@
    "address": 2183732024,
    "size": 368,
    "name": "sub_82291B38",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183732392,
    "size": 368,
    "name": "sub_82291CA8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183732760,
@@ -58889,11 +59029,15 @@
    "address": 2183734216,
    "size": 368,
    "name": "sub_822923C8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183734584,
@@ -59417,11 +59561,15 @@
    "address": 2183747672,
    "size": 368,
    "name": "sub_82295858",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183748040,
@@ -60017,11 +60165,15 @@
    "address": 2183765624,
    "size": 368,
    "name": "sub_82299E78",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183765992,
@@ -60311,11 +60463,15 @@
    "address": 2183777968,
    "size": 368,
    "name": "sub_8229CEB0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183778336,
@@ -61299,11 +61455,15 @@
    "address": 2183808448,
    "size": 368,
    "name": "sub_822A45C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183808816,
@@ -61861,11 +62021,15 @@
    "address": 2183826424,
    "size": 368,
    "name": "sub_822A8BF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183826792,
@@ -62389,11 +62553,15 @@
    "address": 2183847936,
    "size": 368,
    "name": "sub_822AE000",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183848304,
@@ -63617,11 +63785,15 @@
    "address": 2183883768,
    "size": 368,
    "name": "sub_822B6BF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183884136,
@@ -63859,11 +64031,15 @@
    "address": 2183890280,
    "size": 368,
    "name": "sub_822B8568",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183890648,
@@ -63939,11 +64115,15 @@
    "address": 2183893488,
    "size": 368,
    "name": "sub_822B91F0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183893856,
@@ -64635,11 +64815,15 @@
    "address": 2183914752,
    "size": 368,
    "name": "sub_822BE500",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183915120,
@@ -65303,11 +65487,15 @@
    "address": 2183936976,
    "size": 368,
    "name": "sub_822C3BD0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183937344,
@@ -65895,11 +66083,15 @@
    "address": 2183957272,
    "size": 368,
    "name": "sub_822C8B18",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183957640,
@@ -66731,11 +66923,15 @@
    "address": 2183982624,
    "size": 368,
    "name": "sub_822CEE20",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183982992,
@@ -66771,11 +66967,15 @@
    "address": 2183984136,
    "size": 368,
    "name": "sub_822CF408",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2183984504,
@@ -67859,31 +68059,43 @@
    "address": 2184008616,
    "size": 368,
    "name": "sub_822D53A8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184008984,
    "size": 368,
    "name": "sub_822D5518",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184009352,
    "size": 368,
    "name": "sub_822D5688",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184009720,
@@ -67957,31 +68169,43 @@
    "address": 2184011512,
    "size": 368,
    "name": "sub_822D5EF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184011880,
    "size": 368,
    "name": "sub_822D6068",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184012248,
    "size": 368,
    "name": "sub_822D61D8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184012616,
@@ -68017,11 +68241,15 @@
    "address": 2184016312,
    "size": 368,
    "name": "sub_822D71B8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184016680,
@@ -68645,11 +68873,15 @@
    "address": 2184034672,
    "size": 368,
    "name": "sub_822DB970",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184035040,
@@ -68815,11 +69047,15 @@
    "address": 2184044288,
    "size": 368,
    "name": "sub_822DDF00",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184044656,
@@ -69859,11 +70095,15 @@
    "address": 2184072552,
    "size": 368,
    "name": "sub_822E4D68",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184072920,
@@ -69975,31 +70215,43 @@
    "address": 2184076248,
    "size": 368,
    "name": "sub_822E5BD8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184076616,
    "size": 368,
    "name": "sub_822E5D48",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184076984,
    "size": 368,
    "name": "sub_822E5EB8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184077352,
@@ -70071,11 +70323,15 @@
    "address": 2184078872,
    "size": 368,
    "name": "sub_822E6618",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184079240,
@@ -70101,21 +70357,29 @@
    "address": 2184080024,
    "size": 368,
    "name": "sub_822E6A98",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184080392,
    "size": 368,
    "name": "sub_822E6C08",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184080760,
@@ -71361,11 +71625,15 @@
    "address": 2184110832,
    "size": 368,
    "name": "sub_822EE2F0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184111200,
@@ -71625,11 +71893,15 @@
    "address": 2184117440,
    "size": 368,
    "name": "sub_822EFCC0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184117808,
@@ -71695,11 +71967,15 @@
    "address": 2184120552,
    "size": 368,
    "name": "sub_822F08E8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184120920,
@@ -73049,11 +73325,15 @@
    "address": 2184161224,
    "size": 368,
    "name": "sub_822FA7C8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184161592,
@@ -73331,11 +73611,15 @@
    "address": 2184168952,
    "size": 368,
    "name": "sub_822FC5F8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184169320,
@@ -73617,11 +73901,15 @@
    "address": 2184175720,
    "size": 368,
    "name": "sub_822FE068",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184176088,
@@ -74673,11 +74961,15 @@
    "address": 2184206104,
    "size": 368,
    "name": "sub_82305718",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184206472,
@@ -74717,11 +75009,15 @@
    "address": 2184207616,
    "size": 368,
    "name": "sub_82305D00",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184207984,
@@ -74765,11 +75061,15 @@
    "address": 2184209056,
    "size": 368,
    "name": "sub_823062A0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184209424,
@@ -74799,11 +75099,15 @@
    "address": 2184210136,
    "size": 368,
    "name": "sub_823066D8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184210504,
@@ -74899,11 +75203,15 @@
    "address": 2184212752,
    "size": 368,
    "name": "sub_82307110",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184213120,
@@ -75637,21 +75945,29 @@
    "address": 2184241144,
    "size": 368,
    "name": "sub_8230DFF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184241512,
    "size": 368,
    "name": "sub_8230E168",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184241880,
@@ -75691,21 +76007,29 @@
    "address": 2184243040,
    "size": 368,
    "name": "sub_8230E760",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184243408,
    "size": 368,
    "name": "sub_8230E8D0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184243776,
@@ -75767,11 +76091,15 @@
    "address": 2184244984,
    "size": 368,
    "name": "sub_8230EEF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184245352,
@@ -75791,11 +76119,15 @@
    "address": 2184245440,
    "size": 368,
    "name": "sub_8230F0C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184245808,
@@ -75815,21 +76147,29 @@
    "address": 2184245904,
    "size": 368,
    "name": "sub_8230F290",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184246272,
    "size": 368,
    "name": "sub_8230F400",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184246640,
@@ -75923,11 +76263,15 @@
    "address": 2184249304,
    "size": 368,
    "name": "sub_8230FFD8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184249672,
@@ -76419,21 +76763,29 @@
    "address": 2184264200,
    "size": 368,
    "name": "sub_82313A08",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184264568,
    "size": 368,
    "name": "sub_82313B78",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184264936,
@@ -77527,11 +77879,15 @@
    "address": 2184289408,
    "size": 368,
    "name": "sub_82319C80",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184289776,
@@ -78223,21 +78579,29 @@
    "address": 2184302832,
    "size": 368,
    "name": "sub_8231D0F0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184303200,
    "size": 368,
    "name": "sub_8231D260",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2184303568,
@@ -140957,11 +141321,15 @@
    "address": 2185637880,
    "size": 368,
    "name": "sub_82462FF8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185638248,
@@ -144803,11 +145171,15 @@
    "address": 2185742272,
    "size": 368,
    "name": "sub_8247C7C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185742640,
@@ -145452,11 +145824,15 @@
    "address": 2185762424,
    "size": 368,
    "name": "sub_82481678",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185762792,
@@ -147204,11 +147580,15 @@
    "address": 2185815192,
    "size": 368,
    "name": "sub_8248E498",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185815560,
@@ -147398,21 +147778,29 @@
    "address": 2185821760,
    "size": 368,
    "name": "sub_8248FE40",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185822128,
    "size": 368,
    "name": "sub_8248FFB0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 368,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/request_types_14.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2185822496,
@@ -168372,11 +168760,15 @@
    "address": 2186276296,
    "size": 956,
    "name": "sub_824FEDC8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 956,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/stream_decoder.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2186277256,
@@ -171618,21 +172010,29 @@
    "address": 2186327880,
    "size": 272,
    "name": "sub_8250B748",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 272,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/stream_decoder.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2186328152,
    "size": 204,
    "name": "sub_8250B858",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 204,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/stream_decoder.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-29.json"
+   ]
   },
   {
    "address": 2186328360,

@@ -65,7 +65,7 @@ int g_callargs = 6;
 bool g_callret_ptr = false;
 bool g_resample_source = false;
 bool g_range_callback = false;
-bool g_factory_fixture = false, g_voice_matrix = false, g_gain_packet = false;
+bool g_factory_fixture = false, g_voice_matrix = false, g_gain_packet = false, g_stream_fixture = false;
 
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
@@ -148,6 +148,33 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
       std::memcpy(&address,base+packet+ch*4,4);
       if (address) std::memcpy(base+__builtin_bswap32(address),base+kScratch+0x20000+ch*516,512);
     }
+  }
+  if (g_stream_fixture && ctx.r3.u32 >= kScratch && ctx.r3.u32 < kScratch + 8*64) {
+    auto read = [&](uint32_t address) {
+      uint32_t value;
+      std::memcpy(&value,base+address,4);
+      return __builtin_bswap32(value);
+    };
+    auto put = [&](uint32_t address,uint32_t value) {
+      value=__builtin_bswap32(value); std::memcpy(base+address,&value,4);
+    };
+    const unsigned ring=(ctx.r3.u32-kScratch)/64;
+    const unsigned method=((ctx.ctr.u32-kFakeFn)/4-ring)&63;
+    const uint32_t cursor=kScratch+0x5600+16*ring;
+    if (method==2) {
+      const uint32_t span=ctx.r6.u32;
+      put(span,read(cursor)); put(span+4,read(cursor+4));
+      c.descriptor=(uint64_t(ctx.r5.u32)<<32)|span;
+    } else if (method==3 || method==4) {
+      const uint32_t span=ctx.r5.u32, size=read(span+4);
+      c.descriptor=(uint64_t(read(span))<<32)|size;
+      if (method==4) {
+        put(cursor,read(cursor)+size); put(cursor+4,read(cursor+4)-size);
+      }
+    }
+    g_calls.push_back(c);
+    ctx.r3.u64=method==5 ? read(cursor+4) : 0;
+    return;
   }
   g_calls.push_back(c);
   ctx.r3.u64 = (h >> 7) & ((h & 1) ? 0xFFFFFFFFull : 0x3ull);   // ora booleano, ora valor cheio
@@ -537,6 +564,7 @@ int main(int argc, char** argv) {
     g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
     g_factory_fixture = spec.count("fixture") && spec["fixture"].kind == "priority_factory";
     g_voice_matrix = spec.count("fixture") && (spec["fixture"].kind == "voice_matrix" || spec["fixture"].kind == "voice_bus");
+    g_stream_fixture = spec.count("fixture") && spec["fixture"].kind == "stream_pump";
     g_gain_packet = spec.count("fixture") && spec["fixture"].kind == "voice_gain";
     g_range_callback = spec.count("fixture") && spec["fixture"].kind == "range_callback";
     g_nan_payload_ok = spec.count("nan") && spec["nan"].kind == "payload";
@@ -581,7 +609,46 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "occupancy_level") {
+        if (fixture == "adx_fields") {
+          in.r3.u64=object; in.r4.u64=i%9 ? 64 : rng()%20;
+          for (unsigned n=5;n<=10;++n) gpr(in,n)->u64=data+32*(n-5);
+          uint32_t out=__builtin_bswap32(data+256);
+          std::memcpy(st.data()+kSp-kStack+84,&out,4);
+          out=__builtin_bswap32(data+260); std::memcpy(st.data()+kSp-kStack+92,&out,4);
+          put(object,(i%5?0x80000000u:0u) | (i%6 ? 60 : 16));
+          put(object+4,0x03120400 | (rng()%8));
+          s[object+18-kScratch]=i%6;
+          if (i%7==0) s[object+6-kScratch]=0;
+        } else if (fixture == "stream_pump") {
+          const unsigned channels=1+i%3, samples=32*(1+i%3);
+          const uint32_t decoder=data+512, input=kScratch+0x20000;
+          const bool header=(i%4==0), marker=(i%8==1);
+          in.r3.u64=object;
+          put(object+4,kScratch); put(object+188,decoder);
+          put(object+56,i%11==0?2:1); put(object+60,i%13!=0);
+          put(object+44,channels); put(object+48,samples); put(object+68,0);
+          put(object+72,i%7 ? 0 : kFakeFn+4*57); put(object+76,object);
+          put(object+308,header ? 0 : 1); s[object+65-kScratch]=i%3==0;
+          std::memset(s.data()+decoder-kScratch,0,108);
+          s[decoder-kScratch]=channels;
+          for (unsigned ch=1; ch<=channels;++ch) {
+            put(object+4+4*ch,kScratch+64*ch);
+            put(kScratch+0x5600+16*ch,kScratch+0x28000+ch*1024);
+            put(kScratch+0x5604+16*ch,i%9==0 ? 0 : samples*4);
+          }
+          if (header) {
+            std::memset(s.data()+input-kScratch,0,72);
+            put(input,0x80000044); put(input+4,0x03120400|channels);
+            put(input+8,48000); put(input+12,samples); put(input+16,0x01f40300);
+          }
+          const unsigned prefix=header?72:0;
+          const unsigned dataBytes=samples/32*18*channels;
+          for (unsigned n=0;n<dataBytes;n+=18) {
+            s[input-kScratch+prefix+n]=0; s[input-kScratch+prefix+n+1]=15;
+          }
+          if (marker) put(input,0x8001000c);
+          put(kScratch+0x5600,input); put(kScratch+0x5604,i%10 ? prefix+dataBytes : 0);
+        } else if (fixture == "occupancy_level") {
           in.r3.u64=object;
           const unsigned terminal=spec.at("terminal").lo;
           in.r4.u64=i%9 ? rng()%terminal : terminal;
