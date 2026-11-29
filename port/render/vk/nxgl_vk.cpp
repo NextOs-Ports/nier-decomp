@@ -109,7 +109,9 @@ uint64_t g_batch = 1;        // sobe a cada submissão (inclusive as do meio do 
 bool g_recording = false;
 int16_t g_covTag = -1;                 // etiqueta de cobertura dos desenhos gravados agora (-1 = sem consulta)
 bool g_occPrecise = false;
-constexpr uint32_t kMaxOcc = 512;
+constexpr uint32_t kMaxOcc = 1024;
+constexpr int kOccBase = 1000;  // etiquetas de caixa (SetOcclusionId) ficam acima das de cobertura e das sondas
+std::vector<std::pair<int, bool>> g_occResults;
 // Decisão do pré-passe por desenho (programa + nº de índices): sonda 1 quadro em 16 mede sobreviventes do recorte na
 // ordem do desenho (S) e visíveis (V). Saldo em pixels de PS inteiro = S*(1 - razão) - V - índices*kv.
 struct PreStat { bool on = false; int64_t s = 0, v = 0; uint8_t stable = 0; };  // stable: sondas seguidas sem mudar a decisão
@@ -1069,10 +1071,17 @@ void ReadPipeStats(Slot& s) {
   s.statCount = 0; s.statProg.clear();
 }
 
+extern std::vector<uint32_t> g_visIdx;
 void ReadCoverage(Slot& s) {
   if (!s.occ || !s.occCount) { s.occCount = 0; s.occTag.clear(); s.preKeys.clear(); return; }
   std::vector<uint64_t> r(s.occCount);
   if (vkGetQueryPoolResults(V.dev, s.occ, 0, s.occCount, r.size() * 8, r.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    if (Env("NXGL_VIS_PROBE")) {
+      uint64_t tot = 0, hid = 0, small = 0; uint32_t nh = 0, n = 0, ns = 0; size_t k = 0;
+      for (uint32_t i = 0; i < s.occCount; ++i) if (s.occTag[i] == -1000 && k < g_visIdx.size()) { const uint32_t c = g_visIdx[k++]; ++n; tot += c; if (!r[i]) { ++nh; hid += c; } else if (r[i] < 60) { ++ns; small += c; } }
+      if (n) std::fprintf(stderr, "[nxgl-visivel] %u desenhos opacos, %llu índices; %u sem nenhum pixel (%llu índices); %u com menos de 60 px (%llu índices)\n", n, (unsigned long long)tot, nh, (unsigned long long)hid, ns, (unsigned long long)small);
+    }
+    for (uint32_t i = 0; i < s.occCount; ++i) if (s.occTag[i] >= kOccBase) g_occResults.push_back({s.occTag[i] - kOccBase, r[i] != 0});
     int64_t sum[16]; bool seen[16] = {};
     for (auto& v : sum) v = 0;
     for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i]; if (t >= 0 && t < 16) { sum[t] += int64_t(r[i]); seen[t] = true; } }
@@ -1082,7 +1091,7 @@ void ReadCoverage(Slot& s) {
       static const double thrOn = std::getenv("NXGL_PREPASS_ON") ? std::atof(std::getenv("NXGL_PREPASS_ON")) : 15000, thrOff = thrOn / 3;
       static const bool dbg = Env("NXGL_PREPASS_DEBUG");
       std::vector<int64_t> acc(s.preKeys.size() * 2, 0);
-      for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i] - 16; if (t >= 0 && size_t(t) < acc.size()) acc[size_t(t)] += int64_t(r[i]); }
+      for (uint32_t i = 0; i < s.occCount; ++i) { const int t = s.occTag[i] - 16; if (s.occTag[i] < kOccBase && t >= 0 && size_t(t) < acc.size()) acc[size_t(t)] += int64_t(r[i]); }
       for (size_t i = 0; i < s.preKeys.size(); ++i) {
         const auto& k = s.preKeys[i];
         PreStat& ps = g_pre[k.key];
@@ -1238,6 +1247,7 @@ void EndFrame() {
 // ------------------------------------------------------------------------------------------------ passes
 GLuint ColorOf(const GFbo* f) { return f ? f->color : kBackbuffer; }
 
+std::vector<uint32_t> g_visIdx; uint32_t g_visBase = 0;
 void FlushPass() {
   if (!P.open) return;
   P.open = false;
@@ -1262,6 +1272,9 @@ void FlushPass() {
     for (const Op& o : P.ops) if (o.draw ? o.d.key.depthTest : (o.c.n == 2 || o.c.att[0].aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT)) { uses = true; break; }
     if (!uses && color) { depth = nullptr; ++g_stats.depthElided; }
   }
+  // NXGL_DROP_PASS=i,j: passe inteiro fora (carga, gravação e desenhos) — medida por subtração.
+  static const std::vector<int> dropPasses = [] { std::vector<int> v; if (const char* e = std::getenv("NXGL_DROP_PASS")) for (const char* p = e; *p;) { v.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; } return v; }();
+  if (!dropPasses.empty() && std::find(dropPasses.begin(), dropPasses.end(), int(g_passInFrame)) != dropPasses.end()) { ++g_passInFrame; P.ops.clear(); P.sampled.clear(); return; }
   const DrawOp* previousPipeline = nullptr;
   for (Op& o : P.ops) if (o.draw) {
     if (!depth) o.d.key.depth = VK_FORMAT_UNDEFINED;
@@ -1365,6 +1378,28 @@ void FlushPass() {
     if (stat) { vkCmdEndQuery(cb, sq.stats, sq.statCount); sq.statProg.push_back(d.key.prog); ++sq.statCount; }
     if (occ) { vkCmdEndQuery(cb, sq.occ, sq.occCount); sq.occTag.push_back(d.covTag); ++sq.occCount; }
     ++g_stats.draws;
+  }
+  // NXGL_VIS_PROBE=1 (diagnóstico): pixels visíveis de cada desenho do passe grande, reenviado com Z IGUAL no fim.
+  static const bool visProbe = Env("NXGL_VIS_PROBE");
+  if (visProbe && P.ops.size() > 150 && depth && Cur().occ) {
+    static int rounds = 0;
+    Slot& sq = Cur();
+    if (++rounds >= 6 && rounds < 9) {
+      g_visIdx.clear(); g_visBase = sq.occCount;
+      for (const Op& op : P.ops) {
+        if (!op.draw || op.d.key.blend || !op.d.key.depthWrite || sq.occCount >= kMaxOcc) continue;
+        DrawOp d = op.d; d.key.colorMask = 0; d.key.depthWrite = 0; d.key.depthFunc = uint8_t(GL_EQUAL - GL_NEVER);
+        VkPipeline pipe = GetPipeline(*d.prog, d.key);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); vkCmdSetViewport(cb, 0, 1, &d.vp); vkCmdSetScissor(cb, 0, 1, &d.sc);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 0, 1, &ubo, 2, d.uboOff);
+        if (d.texSet) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 1, 1, &d.texSet, 0, nullptr);
+        if (d.nvb) vkCmdBindVertexBuffers(cb, 0, d.nvb, d.vb, d.vbo);
+        vkCmdBeginQuery(cb, sq.occ, sq.occCount, g_occPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+        if (d.indexed) { vkCmdBindIndexBuffer(cb, d.ib, d.ibo, d.itype); vkCmdDrawIndexed(cb, d.count, 1, 0, 0, 0); } else vkCmdDraw(cb, d.count, 1, d.first, 0);
+        vkCmdEndQuery(cb, sq.occ, sq.occCount); sq.occTag.push_back(int16_t(-1000)); ++sq.occCount; g_visIdx.push_back(d.count);
+      }
+      lastPipe = VK_NULL_HANDLE;
+    }
   }
   vkCmdEndRenderPass(cb);
   if (GpuProfile() && Cur().queries && Cur().queryCount < kMaxQueries) {
@@ -1876,6 +1911,8 @@ bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
 
 namespace nxgl {
 void SetCoverageTag(int tag) { g_covTag = int16_t(tag >= 0 && tag < 16 ? tag : -1); }
+void SetOcclusionId(int id) { g_covTag = int16_t(id >= 0 && id < 30000 ? kOccBase + id : -1); }
+void TakeOcclusion(std::vector<std::pair<int, bool>>& out) { out.clear(); out.swap(g_occResults); }
 int64_t Coverage(int tag) { return tag >= 0 && tag < 16 ? g_coverage[tag] : -1; }
 void SetSwapInterval(int vblanks) { nxgl::display::SetInterval(vblanks); }
 bool SupportsNormalRG8() {

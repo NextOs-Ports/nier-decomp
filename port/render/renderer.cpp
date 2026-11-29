@@ -962,7 +962,9 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
 }
 
 // ---- programas
-struct CullInfo { bool ok = false; int row[4] = {-1, -1, -1, -1}; int posInput = -1; };
+// ok: opos = MVP * posição. ext: opos = VP * (mundo * posição), com o mundo em 4 linhas fixas (world) ou numa matriz
+// 3x4 por instância escolhida por um atributo (relBase + 3 * índice).
+struct CullInfo { bool ok = false; int row[4] = {-1, -1, -1, -1}; int posInput = -1; bool ext = false; int world[4] = {-1, -1, -1, -1}; int relBase = -1, idxInput = -1; };
 struct HdrUniform { bool active=false;GLint gain=-1,bias=-1;std::array<float,4> lastGain{-1,-1,-1,-1},lastBias{}; };
 struct ConstantCache {
   std::vector<float> values;
@@ -1117,11 +1119,43 @@ CullInfo ParseCull(const std::string& src) {
     ci.row["xyzw"s.find(m[5].str()[0])] = std::stoi(m[1].str());
   }
   if (reg < 0 || ci.row[0] < 0 || ci.row[1] < 0 || ci.row[2] < 0 || ci.row[3] < 0) return ci;
-  std::regex pos("r\\[" + std::to_string(reg) + "\\]\\.x = a(\\d+)\\.x;\\n\\s*r\\[" + std::to_string(reg) + "\\]\\.y = a(\\d+)\\.y;\\n\\s*r\\[" + std::to_string(reg) + "\\]\\.z = a(\\d+)\\.z;\\n\\s*r\\[" + std::to_string(reg) + "\\]\\.w = 1\\.0;");
+  auto posOf = [&](int r) {
+    std::regex pos("r\\[" + std::to_string(r) + "\\]\\.x = a(\\d+)\\.x;\\n\\s*r\\[" + std::to_string(r) + "\\]\\.y = a(\\d+)\\.y;\\n\\s*r\\[" + std::to_string(r) + "\\]\\.z = a(\\d+)\\.z;\\n\\s*r\\[" + std::to_string(r) + "\\]\\.w = 1\\.0;");
+    std::smatch m;
+    if (!std::regex_search(src, m, pos) || m[1].str() != m[2].str() || m[1].str() != m[3].str()) return -1;
+    return std::stoi(m[1].str());
+  };
+  auto straight = [](std::string a, const std::string& b) { if (a != b) return false; std::sort(a.begin(), a.end()); return a == "wxyz"; };
+  ci.posInput = posOf(reg);
+  if (ci.posInput >= 0) { ci.ok = true; return ci; }
+  const std::string dst = "r\\[" + std::to_string(reg) + "\\]\\.([xyzw]) = vr\\.";
+  const std::string mid = "\\.(\\w+);\\n\\s*vec4 vb = r\\[(\\d+)\\]\\.(\\w+);\\n\\s*vec4 vr = vec4\\(dot\\(va, vb\\)\\);\\n\\s*";
+  int from = -1, n = 0;
+  std::regex fixed("vec4 va = VC\\[(\\d+)\\]" + mid + dst);
+  for (auto it = std::sregex_iterator(src.begin(), src.end(), fixed); it != std::sregex_iterator(); ++it) {
+    const auto& m = *it; const size_t k = std::string("xyzw").find(m[5].str()[0]); const int q = std::stoi(m[3].str());
+    if (!straight(m[2].str(), m[4].str()) || ci.world[k] >= 0 || (from >= 0 && q != from)) { n = -100; break; }
+    ci.world[k] = std::stoi(m[1].str()); from = q; ++n;
+  }
+  if (n == 4 && from != reg && (ci.posInput = posOf(from)) >= 0) { ci.ext = true; return ci; }
+  std::regex inst("vec4 va = VC\\[nx_clamp_int\\((\\d+) \\+ addr, \\d+, \\d+\\)\\]" + mid + dst);
+  int rel[3] = {-1, -1, -1}; from = -1; n = 0;
+  for (auto it = std::sregex_iterator(src.begin(), src.end(), inst); it != std::sregex_iterator(); ++it) {
+    const auto& m = *it; const size_t k = std::string("xyzw").find(m[5].str()[0]); const int q = std::stoi(m[3].str());
+    if (k > 2 || !straight(m[2].str(), m[4].str()) || rel[k] >= 0 || (from >= 0 && q != from)) return ci;
+    rel[k] = std::stoi(m[1].str()); from = q; ++n;
+  }
+  if (n != 3 || rel[1] != rel[0] + 1 || rel[2] != rel[0] + 2 || from == reg) return ci;
+  // índice: r[a].c = aK.x; sr = nx_trunc(r[a].c); r[b].d = sr; r[..] = 3 * r[b].d; addr = esse valor
+  static const std::regex index(R"(float sa = r\[(\d+)\]\.(\w), sb = r\[\d+\]\.\w;\n\s*float sr = nx_trunc\(sa\);[\s\S]{0,160}?float sa = vec4\(([^)]*)\)\.(\w), sb = r\[\d+\]\.\w;\n\s*float sr = sa \* sb;)");
   std::smatch m;
-  if (!std::regex_search(src, m, pos) || m[1].str() != m[2].str() || m[1].str() != m[3].str()) return ci;
-  ci.posInput = std::stoi(m[1].str());
-  ci.ok = true;
+  if (!std::regex_search(src, m, index)) return ci;
+  { std::string v = m[3].str(); int k = int(std::string("xyzw").find(m[4].str()[0])); for (; k > 0; --k) { size_t at = v.find(','); if (at == std::string::npos) return ci; v = v.substr(at + 1); } if (std::atof(v.c_str()) != 3.0) return ci; }
+  std::regex src1("r\\[" + m[1].str() + "\\]\\." + m[2].str() + " = a(\\d+)\\.x;");
+  std::smatch mi;
+  if (!std::regex_search(src, mi, src1)) return ci;
+  if ((ci.posInput = posOf(from)) < 0) return ci;
+  ci.idxInput = std::stoi(mi[1].str()); ci.relBase = rel[0]; ci.ext = true;
   return ci;
 }
 const CullInfo& CullInfoFor(const GuestShader& vs) {
@@ -1993,11 +2027,51 @@ const buffers::Bounds& BoundsFor(const buffers::Ref& data) {
     bounds.valid &= std::isfinite(bounds.lo[axis]) && std::isfinite(bounds.hi[axis]);
   return bounds;
 }
+// Caixa e linhas de recorte do desenho: clip = m * caixa. Instanciado: união das caixas já no mundo.
+bool DrawClipBox(const Frame& f, const Cmd& c, const CullInfo& cull, float m[4][4], float lo[3], float hi[3]) {
+  const int pi = cull.posInput;
+  if (pi < 0 || uint32_t(pi) >= c.inputCount || !c.vertexData[pi]) return false;
+  const auto& a = BoundsFor(c.vertexData[pi]);
+  if (!a.valid) return false;
+  const uint8_t* state = f.blob.data() + c.state;
+  const size_t literals = c.vs->literals.size() / 4;
+  auto row = [&](int k, float out[4]) {
+    if (k < 0 || size_t(k) >= c.vs->constMap.size()) return false;
+    const size_t reg = c.vs->constMap[size_t(k)];
+    if (reg >= 256 - literals) return false;
+    for (int cc = 0; cc < 4; ++cc) out[cc] = BEF(Field(state, uint32_t(kVertexConstants + reg * 16 + 4 * size_t(cc))));
+    return true;
+  };
+  float v[4][4];
+  for (int r = 0; r < 4; ++r) if (!row(cull.row[r], v[r])) return false;
+  for (int k = 0; k < 3; ++k) { lo[k] = a.lo[k]; hi[k] = a.hi[k]; }
+  if (cull.ok) { std::memcpy(m, v, sizeof v); return true; }
+  if (cull.world[0] >= 0) {
+    float w[4][4];
+    for (int r = 0; r < 4; ++r) if (!row(cull.world[r], w[r])) return false;
+    for (int r = 0; r < 4; ++r) for (int q = 0; q < 4; ++q) m[r][q] = v[r][0] * w[0][q] + v[r][1] * w[1][q] + v[r][2] * w[2][q] + v[r][3] * w[3][q];
+    return true;
+  }
+  if (cull.idxInput < 0 || uint32_t(cull.idxInput) >= c.inputCount || !c.vertexData[cull.idxInput]) return false;
+  const auto& ib = BoundsFor(c.vertexData[cull.idxInput]);
+  if (!ib.valid || ib.lo[0] < 0 || ib.hi[0] > 84) return false;
+  for (int k = 0; k < 3; ++k) { lo[k] = 1e30f; hi[k] = -1e30f; }
+  for (int i = int(ib.lo[0]); i <= int(ib.hi[0]); ++i)
+    for (int k = 0; k < 3; ++k) {
+      float w[4]; if (!row(cull.relBase + 3 * i + k, w)) return false;
+      float mid = w[3], ext = 0;
+      for (int q = 0; q < 3; ++q) { mid += w[q] * 0.5f * (a.lo[q] + a.hi[q]); ext += std::fabs(w[q]) * 0.5f * (a.hi[q] - a.lo[q]); }
+      lo[k] = std::min(lo[k], mid - ext); hi[k] = std::max(hi[k], mid + ext);
+    }
+  for (int k = 0; k < 3; ++k) if (!std::isfinite(lo[k]) || !std::isfinite(hi[k])) return false;
+  std::memcpy(m, v, sizeof v);
+  return true;
+}
 bool CullDraw(const Frame& f, const Cmd& c) {
   static bool off = std::getenv("NIER_NO_CULL_AABB") != nullptr;
   if (off || !c.vs || !c.ps) return false;
   const CullInfo& cull = CullInfoFor(*c.vs);
-  if (!cull.ok) {
+  if (!cull.ok && !cull.ext) {
     ++g_cullNoPattern;
     if (DiagOsso()) { static std::map<uint64_t, uint64_t> miss; static uint64_t n = 0; miss[c.vs->key] += c.indexCount;
       if (++n % 20000 == 0) { std::vector<std::pair<uint64_t, uint64_t>> v(miss.begin(), miss.end()); std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
@@ -2005,22 +2079,10 @@ bool CullDraw(const Frame& f, const Cmd& c) {
         std::fprintf(stderr, "[nier-lod] VS sem padrão MVP (índices acumulados):%s\n", t.c_str()); } }
     return false;
   }
-  int pi = cull.posInput;
-  if (pi < 0 || uint32_t(pi) >= c.inputCount || !c.vertexData[pi]) { ++g_cullNoData; return false; }
   ++g_cullEval;
-  const auto& data = c.vertexData[pi];
-  const auto& a = BoundsFor(data);
-  if (!a.valid) return false;
-  const uint8_t* state = f.blob.data() + c.state;
+  struct { float lo[3], hi[3]; } a;
   float m[4][4];
-  size_t literals = c.vs->literals.size() / 4;
-  for (int r = 0; r < 4; ++r) {
-    int k = cull.row[r];
-    if (k < 0 || size_t(k) >= c.vs->constMap.size()) return false;
-    size_t reg = c.vs->constMap[k];
-    if (reg >= 256 - literals) return false;
-    for (int cc = 0; cc < 4; ++cc) m[r][cc] = BEF(Field(state, kVertexConstants + reg * 16 + 4 * cc));
-  }
+  if (!DrawClipBox(f, c, cull, m, a.lo, a.hi)) { ++g_cullNoData; return false; }
   int outside[6] = {};  // -x +x -y +y -z +z (clip D3D: -w<=x<=w, -w<=y<=w, 0<=z<=w)
   float sx0 = 1e30f, sx1 = -1e30f, sy0 = 1e30f, sy1 = -1e30f; bool allFront = true; float minW = 1e30f;
   for (int i = 0; i < 8; ++i) {
@@ -2589,6 +2651,127 @@ bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
   flush();
   return true;
 }
+uint64_t TargetKeyOf(const uint8_t* state);
+// ---- Descarte por oclusão (29/11, Vulkan): na vila, 112 de 221 desenhos opacos não mostram pixel nenhum (atrás do
+// morro e das muralhas), 39 % dos índices. No fim do passe da cena a caixa (com folga) de cada desenho é testada contra
+// a profundidade; o resultado chega 2 quadros depois. Só some quem deu zero em dois testes seguidos; escondido é
+// testado todo quadro e volta no primeiro teste com pixel. Desligado por padrão: na vila rende só ~0,4 ms. NIER_OCCLUSION=1 liga.
+#ifdef NIER_RENDER_VULKAN
+struct OccInstance { int id = 0; float at[3]{}; uint64_t seen = 0, tested = 0; int zeros = 0; bool hidden = false; };
+struct OccMesh { std::vector<OccInstance> list; uint64_t used = 0; };
+struct OccBox { int id; float m[4][4], lo[3], hi[3]; };
+std::unordered_map<uint64_t, OccMesh> g_occMeshes;
+std::vector<OccBox> g_occBoxes; uint64_t g_occTarget = 0;
+std::unordered_map<int, std::pair<uint64_t, size_t>> g_occById;
+int g_occNext = 0; uint64_t g_occSkipped = 0, g_occTests = 0, g_occEval = 0;
+GLuint g_occProg = 0, g_occVbo = 0, g_occIbo = 0; GLint g_occM = -1, g_occLo = -1, g_occHi = -1;
+bool OcclusionOn() { static const bool on = std::getenv("NIER_OCCLUSION") != nullptr; return on; }
+void OcclusionBegin() {
+  static std::vector<std::pair<int, bool>> results;
+  nxgl::TakeOcclusion(results);
+  for (auto [id, visible] : results) {
+    auto it = g_occById.find(id); if (it == g_occById.end()) continue;
+    auto mesh = g_occMeshes.find(it->second.first); if (mesh == g_occMeshes.end() || it->second.second >= mesh->second.list.size()) continue;
+    OccInstance& o = mesh->second.list[it->second.second];
+    if (visible) { o.zeros = 0; o.hidden = false; } else if (++o.zeros >= 2) o.hidden = true;
+  }
+  g_occBoxes.clear(); g_occTarget = 0;
+  if (g_frames.load() % 64 == 0)  // malhas fora de uso
+    for (auto it = g_occMeshes.begin(); it != g_occMeshes.end();) {
+      if (g_frames.load() - it->second.used > 120) { for (auto& o : it->second.list) g_occById.erase(o.id); it = g_occMeshes.erase(it); } else ++it;
+    }
+}
+// Devolve true se o desenho (opaco, com MVP reconhecido) estava escondido; agenda o teste da caixa.
+bool Occluded(const Frame& f, const Cmd& c) {
+  if (!OcclusionOn() || !c.vs || c.indexCount < 60) return false;
+  const uint8_t* state = f.blob.data() + c.state;
+  const uint32_t depth = BE32(Field(state, kDepthControl));
+  if (BE32(Field(state, kBlendControl)) != 0x00010001 || (depth & 6) != 6 || ((depth >> 4) & 7) == 7) return false;
+  const CullInfo& cull = CullInfoFor(*c.vs);
+  if ((!cull.ok && !cull.ext) || !c.indexData) return false;
+  const uint64_t target = TargetKeyOf(state);
+  if (g_occTarget && g_occTarget != target) return false;
+  OccBox b; struct { float lo[3], hi[3]; } box;
+  if (!DrawClipBox(f, c, cull, b.m, box.lo, box.hi)) return false;
+  for (int a = 0; a < 3; ++a) { const float e = (box.hi[a] - box.lo[a]) * 0.06f + 0.05f; b.lo[a] = box.lo[a] - e; b.hi[a] = box.hi[a] + e; }
+  float nearW = 1e30f, center[4];
+  for (int i = 0; i < 8; ++i) {
+    const float v[3] = {(i & 1) ? b.hi[0] : b.lo[0], (i & 2) ? b.hi[1] : b.lo[1], (i & 4) ? b.hi[2] : b.lo[2]};
+    const float w = b.m[3][0] * v[0] + b.m[3][1] * v[1] + b.m[3][2] * v[2] + b.m[3][3];
+    const float z = b.m[2][0] * v[0] + b.m[2][1] * v[1] + b.m[2][2] * v[2] + b.m[2][3];
+    nearW = std::min({nearW, w, z});
+  }
+  if (!(nearW > 0.01f)) return false;  // perto da câmera ou cruzando o plano próximo: sempre desenha
+  for (int r = 0; r < 4; ++r) center[r] = b.m[r][0] * (box.lo[0] + box.hi[0]) * 0.5f + b.m[r][1] * (box.lo[1] + box.hi[1]) * 0.5f + b.m[r][2] * (box.lo[2] + box.hi[2]) * 0.5f + b.m[r][3];
+  ++g_occEval;
+  const uint64_t frame = g_frames.load();
+  const uint64_t key = (c.indexData->serial * 0x9E3779B97F4A7C15ull ^ c.vertexData[cull.posInput]->serial) * 1099511628211ull ^ c.vs->key;
+  OccMesh& mesh = g_occMeshes[key]; mesh.used = frame;
+  // A mesma malha aparece em vários lugares: casa pela posição de recorte mais próxima da do quadro anterior.
+  size_t best = mesh.list.size(); float bestD = 0.25f * center[3] + 1.0f;
+  for (size_t k = 0; k < mesh.list.size(); ++k) {
+    OccInstance& o = mesh.list[k];
+    if (o.seen == frame) continue;
+    const float d = std::fabs(o.at[0] - center[0]) + std::fabs(o.at[1] - center[1]) + std::fabs(o.at[2] - center[3]);
+    if (d < bestD && frame - o.seen <= 2) { bestD = d; best = k; }
+  }
+  if (best == mesh.list.size()) {
+    for (size_t k = 0; k < mesh.list.size(); ++k) if (frame - mesh.list[k].seen > 2) { best = k; break; }  // reaproveita vaga
+    if (best == mesh.list.size()) {
+      if (g_occNext >= 29000) return false;
+      mesh.list.push_back({}); mesh.list.back().id = g_occNext++; g_occById[mesh.list.back().id] = {key, best};
+    }
+    OccInstance& n = mesh.list[best]; n.zeros = -2; n.hidden = false; n.tested = 0;  // novo: resultados atrasados da vaga antiga não contam
+  }
+  OccInstance& o = mesh.list[best];
+  o.at[0] = center[0]; o.at[1] = center[1]; o.at[2] = center[3]; o.seen = frame;
+  if (o.hidden || o.zeros != 0 || (frame + uint64_t(o.id)) % 6 == 0) {
+    g_occTarget = target; b.id = o.id; g_occBoxes.push_back(b); o.tested = frame;
+  }
+  if (o.hidden) ++g_occSkipped;
+  return o.hidden;
+}
+GLuint CompileShader(GLenum type, const char* src, const char* label);
+void OcclusionFlush() {
+  if (g_occBoxes.empty()) return;
+  auto it = g_targets.find(g_occTarget);
+  if (it == g_targets.end() || g_gl.fbo != it->second.fbo) { g_occBoxes.clear(); return; }  // o passe da cena já fechou: não abre outro
+  if (!g_occProg) {
+    const char* vs = "attribute vec4 a0;\nuniform vec4 M[4];\nuniform vec4 lo;\nuniform vec4 hi;\nvoid main(){\n  vec4 v = vec4(mix(lo.xyz, hi.xyz, a0.xyz), 1.0);\n"
+                     "  vec4 opos = vec4(dot(M[0], v), dot(M[1], v), dot(M[2], v), dot(M[3], v));\n    gl_Position = vec4(opos.x, -opos.y, 2.0 * opos.z - opos.w, opos.w);\n}\n";
+    const char* fs = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n";
+    GLuint v = CompileShader(GL_VERTEX_SHADER, vs, "oclusao-v"), fr = CompileShader(GL_FRAGMENT_SHADER, fs, "oclusao-f");
+    g_occProg = glCreateProgram(); glAttachShader(g_occProg, v); glAttachShader(g_occProg, fr);
+    glBindAttribLocation(g_occProg, 0, "a0"); glLinkProgram(g_occProg); glDeleteShader(v); glDeleteShader(fr);  // LEVE_OK: uma vez
+    g_occM = glGetUniformLocation(g_occProg, "M"); g_occLo = glGetUniformLocation(g_occProg, "lo"); g_occHi = glGetUniformLocation(g_occProg, "hi");
+    float q[24]; for (int i = 0; i < 8; ++i) { q[i * 3] = float(i & 1); q[i * 3 + 1] = float((i >> 1) & 1); q[i * 3 + 2] = float((i >> 2) & 1); }
+    static const uint16_t ix[36] = {0,1,2, 2,1,3, 4,6,5, 5,6,7, 0,4,1, 1,4,5, 2,3,6, 6,3,7, 0,2,4, 4,2,6, 1,5,3, 3,5,7};
+    glGenBuffers(1, &g_occVbo); glBindBuffer(GL_ARRAY_BUFFER, g_occVbo); glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STATIC_DRAW);
+    glGenBuffers(1, &g_occIbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_occIbo); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof ix, ix, GL_STATIC_DRAW);
+  }
+  UseProgram(g_occProg);
+  glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glEnable(GL_DEPTH_TEST); glDepthFunc(std::getenv("NIER_OCC_ALWAYS") ? GL_ALWAYS : GL_LEQUAL); glDepthMask(GL_FALSE); glColorMask(0, 0, 0, 0);
+  glBindBuffer(GL_ARRAY_BUFFER, g_occVbo); SetAttribs(1); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, nullptr);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_occIbo);
+  static const bool dbgBox = std::getenv("NIER_OCC_DEBUG") != nullptr;
+  if (dbgBox && g_frames.load() == 8) for (size_t k = 0; k < g_occBoxes.size() && k < 4; ++k) { const OccBox& b = g_occBoxes[k]; const float v[4] = {(b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2, (b.lo[2] + b.hi[2]) / 2, 1}; float o[4]; for (int r = 0; r < 4; ++r) o[r] = b.m[r][0] * v[0] + b.m[r][1] * v[1] + b.m[r][2] * v[2] + b.m[r][3]; std::fprintf(stderr, "[nier-oclusao] id %d centro ndc %.3f %.3f %.5f w %.2f vp %d %d %d %d dr %.2f %.2f fbo %u prog %u\n", b.id, o[0] / o[3], o[1] / o[3], o[2] / o[3], o[3], g_gl.vp[0], g_gl.vp[1], g_gl.vp[2], g_gl.vp[3], g_gl.dr[0], g_gl.dr[1], g_gl.fbo, g_occProg); }
+  for (const OccBox& b : g_occBoxes) {
+    glUniform4fv(g_occM, 4, &b.m[0][0]);
+    glUniform4f(g_occLo, b.lo[0], b.lo[1], b.lo[2], 0); glUniform4f(g_occHi, b.hi[0], b.hi[1], b.hi[2], 0);
+    nxgl::SetOcclusionId(b.id);
+    glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+    ++g_occTests;
+  }
+  nxgl::SetOcclusionId(-1);
+  glColorMask(1, 1, 1, 1); g_gl.fixedValid = false; g_occBoxes.clear();
+  static const bool dbg = std::getenv("NIER_OCC_DEBUG") != nullptr;
+  if (dbg && g_frames.load() % 60 == 0) { std::fprintf(stderr, "[nier-oclusao] por quadro: avaliados %.0f escondidos %.0f caixas %.0f\n", g_occEval / 60.0, g_occSkipped / 60.0, g_occTests / 60.0); g_occEval = g_occSkipped = g_occTests = 0; }
+}
+#else
+void OcclusionBegin() {}
+bool Occluded(const Frame&, const Cmd&) { return false; }
+void OcclusionFlush() {}
+#endif
 // ---- Partículas suaves em meia resolução (C-meia, padrão no Vulkan; NIER_HALF_PARTICLES=0 desliga, =1 liga no GL)
 // A névoa/fumaça da abertura cobre a tela até 23 vezes por quadro (5,4 Mpx a 640x360): na Mali-G31 MP1 só o
 // preenchimento passa de 13 ms. Desenhos seguidos com mistura "over", sem gravar profundidade e que leem a
@@ -3741,6 +3924,7 @@ uint32_t ReplayFrameCore(Frame& work) {
       g_frameSampled.insert(TexKey(tf));
     }
   }
+  OcclusionBegin();
   PrepareFrameStreams(work);
   PlanDirectPasses(work);
   // Sombra dinâmica em quadros alternados (NIER_SHADOW_RATE, padrão 2 no Vulkan): no quadro de descanso o mapa e a
@@ -3775,6 +3959,7 @@ uint32_t ReplayFrameCore(Frame& work) {
     }
     if (c.omitGroundMist) continue;
     if (c.kind == Kind::Resolve && g_abMode == 3) continue;
+    if (c.kind == Kind::Resolve) OcclusionFlush();
     if (g_runOpen && c.kind != Kind::Draw) RunClose(work);
     if (c.kind == Kind::Resolve && std::getenv("NIER_TRACE_RESOLVE")) { static int n = 0; if (n++ < 40) { auto tf = c.fetch != SIZE_MAX ? xenos::DecodeFetch(work.blob.data() + c.fetch) : xenos::TextureFetch{}; const uint8_t* st = work.blob.data() + c.state; std::fprintf(stderr, "[nier-resolve-trace] cmd %zu flags %08X argb %08X destino base %08X %ux%u fmt %u | origem surf %08X color %08X | direto %d mantém %d\n", i, c.flags, c.argb, tf.base, tf.width, tf.height, unsigned(tf.format), BE32(Field(st, kSurfaceInfo)), BE32(Field(st, kColorInfo)), int(g_resolveDirect[i]), int(g_resolveKeep[i])); } }
     static const bool abSkipClearF = std::getenv("NIER_AB_SKIP_CLEARF") != nullptr;  // A/B: ignora as limpezas do jogo na reprodução
@@ -3800,6 +3985,7 @@ uint32_t ReplayFrameCore(Frame& work) {
       static uint32_t abHalf = 0;
       if (g_abMode == 11 && cls == 0 && !c.up && (++abHalf & 1)) continue;  // AB: metade dos desenhos de cenário
       if (cls == 0 && !c.up && CullDraw(work, c)) { ++g_culledDraws; g_culledIndices += c.indexCount; continue; }
+      if (cls == 0 && !c.up && !g_redirects[i].key && Occluded(work, c)) { ++g_culledDraws; continue; }
       g_idxByClass[cls] += c.indexCount; ++g_drawsByClass[cls];
       g_drawClassCurrent = cls;
       static const int maxDraws = std::getenv("NIER_REPLAY_MAX_DRAWS") ? std::atoi(std::getenv("NIER_REPLAY_MAX_DRAWS")) : 0;  // banco: corta o quadro (bisseção GL x Vulkan)

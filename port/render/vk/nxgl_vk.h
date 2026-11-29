@@ -131,6 +131,9 @@ void SetSwapInterval(int vblanks);  // intervalo de apresentação do jogo (1 = 
 // chega alguns quadros depois (-1 = ainda nenhum). Usado para decidir partículas em meia resolução.
 void SetCoverageTag(int tag);
 int64_t Coverage(int tag);
+// Consulta de oclusão por caixa: os desenhos seguintes contam para este id; resultado (visível?) 2 quadros depois.
+void SetOcclusionId(int id);
+void TakeOcclusion(std::vector<std::pair<int, bool>>& out);
 // Cópia da textura com a gama do Xenos já decodificada nos canais de `mask` (bit 0 = R ... 3 = A), feita na GPU e
 // guardada até a origem mudar. 0 = não disponível (o renderer mantém a gama no shader).
 bool SupportsNormalRG8();

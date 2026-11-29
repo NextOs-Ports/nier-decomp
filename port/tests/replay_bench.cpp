@@ -30,7 +30,34 @@ int main(int argc, char** argv) {
     ++g_frames;
     if (g_frames.load() % 60 == 0) { TrimBufferObjects(); TrimClusters(); }
   };
-  for (int k = 0; k < 5; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
+  for (int k = 0; k < 40; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
+  if (std::getenv("NIER_BENCH_NEAR")) {  // por VS: vértices únicos se cada atributo fosse ignorado ou quantizado
+    struct Row { uint64_t used = 0, exact = 0, pos = 0; uint64_t q[4]{}; std::map<int, uint64_t> without; std::string fmt; };
+    std::map<uint32_t, Row> rows; std::set<uint64_t> seenMesh;
+    for (const auto& c : frame.cmds) {
+      if (c.kind != Kind::Draw || c.up || !c.indexData || c.vertexCount < 64) continue;
+      uint64_t mk = c.indexData->serial; for (uint32_t i = 0; i < c.inputCount; ++i) mk = (mk ^ (c.vertexData[i] ? c.vertexData[i]->serial : 0)) * 1099511628211ull;
+      if (!seenMesh.insert(mk).second) continue;
+      const uint16_t* ix = reinterpret_cast<const uint16_t*>(c.indexData->bytes.data());
+      std::vector<char> seen(c.vertexCount); std::vector<uint32_t> vs;
+      for (uint32_t k = 0; k < c.indexCount; ++k) if (ix[k] < c.vertexCount && !seen[ix[k]]) { seen[ix[k]] = 1; vs.push_back(ix[k]); }
+      std::vector<std::vector<float>> f(c.inputCount); bool ok = true;
+      for (uint32_t i = 0; i < c.inputCount; ++i) { f[i].resize(size_t(c.vertexCount) * 4); if (!c.vertexData[i] || !buffers::ConvertInput(c.vertexData[i]->input, c.vertexData[i]->raw.data(), c.vertexData[i]->endian, 0, c.vertexCount, f[i].data())) ok = false; }
+      if (!ok) continue;
+      Row& r = rows[uint32_t(c.vs->key >> 40)]; r.used += vs.size();
+      if (r.fmt.empty()) for (const auto& in : c.vs->inputs) r.fmt += "f" + std::to_string(in.format) + (in.isSigned ? "s" : "") + " ";
+      auto count = [&](int skip, float q) { std::set<std::string> u; for (uint32_t v : vs) { std::string k; for (uint32_t i = 0; i < c.inputCount; ++i) { if (int(i) == skip) continue; for (int a = 0; a < 4; ++a) { float x = f[i][size_t(v) * 4 + size_t(a)]; if (q > 0 && i) x = std::round(x * q) / q; x += 0.0f; k.append(reinterpret_cast<char*>(&x), 4); } } u.insert(k); } return u.size(); };
+      r.exact += count(-1, 0); r.q[0] += count(-1, 1024); r.q[1] += count(-1, 128); r.q[2] += count(-1, 16);
+      for (uint32_t i = 1; i < c.inputCount; ++i) r.without[int(i)] += count(int(i), 0);
+    }
+    for (auto& [k, r] : rows) if (r.used > 5000) { std::fprintf(stderr, "[nier-perto] vs %06X usados %llu exatos %llu q1024 %llu q128 %llu q16 %llu | %s| sem:", k, (unsigned long long)r.used, (unsigned long long)r.exact, (unsigned long long)r.q[0], (unsigned long long)r.q[1], (unsigned long long)r.q[2], r.fmt.c_str()); for (auto& [i, n] : r.without) std::fprintf(stderr, " a%d:%llu", i, (unsigned long long)n); std::fprintf(stderr, "\n"); }
+  }
+  if (const char* out = std::getenv("NIER_BENCH_MVP")) {  // VS por MVP reconhecida ou não
+    std::map<const GuestShader*, std::array<uint64_t, 2>> by;
+    for (const auto& c : frame.cmds) if (c.kind == Kind::Draw && !c.up) { auto& b = by[c.vs]; ++b[0]; b[1] += c.indexCount; }
+    for (auto& [v, b] : by) { const auto& k = CullInfoFor(*v); std::fprintf(stderr, "[nier-mvp] vs %016llX %s desenhos %llu idx %llu linhas %d %d %d %d pos %d tex %X rel %d\n", (unsigned long long)v->key, k.ok ? "ok " : "NAO", (unsigned long long)b[0], (unsigned long long)b[1], k.row[0], k.row[1], k.row[2], k.row[3], k.posInput, v->textureMask, int(v->relativeConstants));
+      if (!k.ok) { std::string n = std::string(out) + "/" + std::to_string(v->key >> 40) + ".glsl"; if (FILE* f = std::fopen(n.c_str(), "w")) { std::fputs(v->source.c_str(), f); std::fclose(f); } } }
+  }
   if (std::getenv("NIER_BENCH_USE")) {  // quem lê cada destino de Resolve
     for (size_t i = 0; i < frame.cmds.size(); ++i) {
       const auto& r = frame.cmds[i];
