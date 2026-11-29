@@ -33,8 +33,7 @@ struct Policy {
     if (!game && !draw && !core && !rt) return;
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
-      std::map<int, unsigned long long> last; std::map<int, int> votes; int gameTid = 0, rtTid = 0;
-      std::map<int, int> given;
+      std::map<int, unsigned long long> last; std::map<int, int> votes; int gameTid = 0, rtTid = 0; std::map<int, int> given;
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(2));
         std::vector<std::pair<unsigned long long, int>> top; std::vector<int> all;
@@ -44,6 +43,8 @@ struct Policy {
             if (!tid || !Read(tid, name, cpu)) continue;
             all.push_back(tid);
             auto it = last.find(tid); const unsigned long long delta = it == last.end() ? 0 : cpu - it->second; last[tid] = cpu;
+            // Quem já pediu prioridade própria (mixagem de áudio) fica como está e não entra na disputa.
+            if (!given.count(tid) && tid != rtTid && getpriority(PRIO_PROCESS, id_t(tid)) < 0) continue;
             if (name.rfind("XThread", 0) == 0 && delta > 40) top.push_back({delta, tid});  // > 20 % de um núcleo
           }
           closedir(d);
@@ -65,7 +66,7 @@ struct Policy {
           if (rtTid) sched_setscheduler(rtTid, SCHED_OTHER, &none);
           if (!sched_setscheduler(tid, SCHED_FIFO, &one)) rtTid = tid;
         }
-        for (size_t k = 1; k < top.size() && k < 4; ++k) give(top[k].second, draw);
+        for (size_t k = 1; k < top.size() && k < 3; ++k) give(top[k].second, draw);
         if (core) {
           cpu_set_t others, mine; CPU_ZERO(&others); CPU_ZERO(&mine);
           for (int c = 0; c < 3; ++c) CPU_SET(c, &others);
