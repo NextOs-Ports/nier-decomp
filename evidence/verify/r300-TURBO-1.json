@@ -1,0 +1,4 @@
+{"tool":"nierverify","functions_in_table":22441,"trials":2000,"results":[
+{"name":"sub_825C3C20","address":"0x825C3C20","file":"/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-turbo/src/decomp/game/spatial_query.cpp","pass":true,"equal":2000,"both_faulted":0,"time_inputs":64,"orig_ns":666.0,"decomp_ns":221.7,"time_ratio":0.333,"time_pass":true,"error":""},
+{"name":"sub_825C4160","address":"0x825C4160","file":"/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-turbo/src/decomp/game/spatial_query.cpp","pass":true,"equal":2000,"both_faulted":0,"time_inputs":64,"orig_ns":398.0,"decomp_ns":265.2,"time_ratio":0.666,"time_pass":true,"error":""}
+],"failed":0}

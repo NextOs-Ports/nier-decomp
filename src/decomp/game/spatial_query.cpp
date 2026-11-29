@@ -81,6 +81,8 @@ struct CachedList {
     // cada um na lista do jogo, para os acertos saírem na ordem original.
     std::vector<uint32_t> nodes, order;
     std::vector<CachedBox> boxes; // só para os poucos que passam do teste por eixo
+    std::vector<Vector> lows, highs; // caixa exata do nó (mínimo e máximo como o jogo lê), para a consulta por esfera
+    std::vector<float> pads;         // extensão + folga de cada nó: 3 faixas de 4*groups floats (esfera)
     std::vector<float> axes;      // centro x,y,z e extensão x,y,z de cada nó: 6 faixas de 4*groups floats
     std::vector<float> bounds;    // mínimo x,y,z e máximo x,y,z de cada grupo, com folga: 6 faixas de groupsPadded
 };
@@ -112,6 +114,7 @@ struct SegmentFast {
     struct Item {
         uint32_t node, position;
         CachedBox box;
+        Vector low, high;
         float c[4], e[4];
     };
     static thread_local std::vector<Item> items;
@@ -120,7 +123,7 @@ struct SegmentFast {
         const auto low = load(base, node & ~15u), high = load(base, (node + 16) & ~15u);
         const auto center = xyz(simde_mm_mul_ps(simde_mm_add_ps(low, high), simde_mm_set1_ps(.5f)));
         const auto extent = simde_mm_sub_ps(high, center);
-        Item item{node, uint32_t(items.size()), {center, extent, zxy(extent), yzx(extent)}, {}, {}};
+        Item item{node, uint32_t(items.size()), {center, extent, zxy(extent), yzx(extent)}, low, high, {}, {}};
         simde_mm_storeu_ps(item.c, center);
         simde_mm_storeu_ps(item.e, extent);
         items.push_back(item);
@@ -158,7 +161,10 @@ struct SegmentFast {
     list.nodes.resize(n);
     list.order.resize(n);
     list.boxes.resize(n);
+    list.lows.resize(n);
+    list.highs.resize(n);
     list.axes.assign(groups * 4 * 6, 0.f);
+    list.pads.assign(groups * 4 * 3, 0.f);
     // Grupo de enchimento: mínimo acima de qualquer segmento, sempre rejeitado.
     list.bounds.assign(groupsPadded * 6, 3e38f);
     for (size_t g = 0; g < groups; ++g) {
@@ -169,12 +175,15 @@ struct SegmentFast {
             list.nodes[i] = item.node;
             list.order[i] = item.position;
             list.boxes[i] = item.box;
+            list.lows[i] = item.low;
+            list.highs[i] = item.high;
             for (int k = 0; k < 3; ++k) {
                 const float c = item.c[k + 1], e = item.e[k + 1];
                 list.axes[groups * 4 * k + i] = c;
                 list.axes[groups * 4 * (3 + k) + i] = e;
                 // Folga centenas de vezes maior que o arredondamento do teste exato: o grupo nunca rejeita um nó que passaria.
                 const float margin = 1e-4f * (std::abs(c) + std::abs(e)) + 1e-3f;
+                list.pads[groups * 4 * k + i] = e + margin;
                 finite = finite && std::isfinite(c) && std::isfinite(e) && e >= 0;
                 lo[k] = std::min(lo[k], c - e - margin);
                 hi[k] = std::max(hi[k], c + e + margin);
@@ -376,6 +385,184 @@ namespace {
     st32(base, grid, tested);
     ctx.r3.u64 = ld32(base, count);
 }
+
+// 825C4160: esfera (centro xyz, raio em w) contra o mesmo hash, numa grade só por nível. Acha o ponto da caixa mais
+// perto do centro e guarda o nó se a distância² não passar do raio². Com a cópia compacta, grupos e nós longe da
+// esfera em algum eixo saem sem seguir a lista; os que sobram fazem o teste exato com as mesmas operações da tradução.
+[[gnu::hot]] void sphereQuery(PPCContext &ctx, uint8_t *base) {
+    const uint32_t grid = ctx.r3.u32, sphere = ctx.r4.u32, slot = ctx.r5.u32 * 4;
+    const uint32_t count = ld32(base, grid + 100) + slot;
+    const uint32_t result = ld32(base, ld32(base, grid + 120) + slot);
+    st32(base, count, 0);
+    st32(base, grid + 104, 0);
+    st32(base, grid + 108, 0);
+    st32(base, grid, 0);
+    if (!ld32(base, grid + 52)) {
+        ctx.r3.u64 = 0;
+        return;
+    }
+    const auto zero = simde_mm_setzero_ps();
+    const auto s = load(base, sphere);
+    const auto radius = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(s), 0x0));
+    const auto center = xyz(s), radiusXyz = xyz(radius);
+    const auto boxLow = simde_mm_sub_ps(center, radiusXyz), boxHigh = simde_mm_add_ps(center, radiusXyz);
+    const auto radius2 = simde_mm_mul_ps(radius, radius);
+    const auto scale = load(base, 0x8201FCD0u), grow = load(base, 0x82019ED0u);
+    auto cell = load(base, grid + 16);
+    uint64_t enabled = ld64(base, grid + 56);
+    const int32_t levels = int32_t(ld32(base, grid + 68));
+    st32(base, grid + 96, ld32(base, grid + 96) + 1);
+    uint32_t tested = 0, levelHash = 0;
+#if !defined(NIER_VERIFY)
+    const bool cached = cacheOn;
+#else
+    const bool cached = false;
+#endif
+    std::unique_lock<std::mutex> lock(cacheMutex, std::defer_lock);
+    GridCache *cache = nullptr;
+    // Alcance da esfera por eixo, com folga larga (|r| porque o teste exato usa r²). NaN nunca rejeita.
+    float c4[4], r4[4];
+    simde_mm_storeu_ps(c4, center);
+    simde_mm_storeu_ps(r4, radius);
+    const float r = std::abs(r4[0]);
+    Vector mid[3], reach[3], sLow[3], sHigh[3];
+    for (int k = 0; k < 3; ++k) {
+        const float c = c4[k + 1], pad = r * 1.0001f + 1e-4f * std::abs(c) + 1e-3f;
+        mid[k] = simde_mm_set1_ps(c);
+        reach[k] = simde_mm_set1_ps(pad);
+        sLow[k] = simde_mm_set1_ps(c - pad);
+        sHigh[k] = simde_mm_set1_ps(c + pad);
+    }
+    if (cached) {
+        lock.lock();
+        cache = &caches[grid];
+        const uint32_t table = ld32(base, grid + 88), bins = ld32(base, grid + 72);
+        if (cache->table != table || cache->bins != bins || cache->lists.size() != bins) {
+            cache->table = table;
+            cache->bins = bins;
+            cache->lists.assign(bins, {});
+        }
+    }
+    const auto inside = [&](Vector low, Vector high) {
+        const auto nearest = simde_mm_min_ps(simde_mm_max_ps(center, low), high);
+        const auto d = simde_mm_sub_ps(nearest, center);
+        return simde_mm_movemask_ps(simde_mm_cmpge_ps(radius2, simde_mm_dp_ps(d, d, 0xEF))) == 15;
+    };
+    static thread_local std::vector<uint64_t> hits;
+    ctx.fpscr.enableFlushMode();
+    if (levels > 0)
+        for (int32_t level = 0; enabled; ) {
+            if (enabled & 1) {
+                // Mesma conta da tradução: recíproco com dois refinamentos, piso no mínimo e teto no máximo.
+                const auto one = simde_mm_set1_ps(1.f);
+                auto inv = simde_mm_div_ps(one, cell);
+                const auto sign = simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)));
+                inv = simde_mm_add_ps(simde_mm_mul_ps(simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(cell, inv), one), sign), inv), inv);
+                inv = simde_mm_add_ps(simde_mm_mul_ps(simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(cell, inv), one), sign), inv), inv);
+                inv = xyz(inv);
+                const auto shifted = simde_mm_sub_ps(boxLow, xyz(simde_mm_mul_ps(cell, scale)));
+                const auto low = simde_mm_round_ps(simde_mm_mul_ps(shifted, inv), SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);
+                const auto high = simde_mm_round_ps(simde_mm_mul_ps(boxHigh, inv), SIMDE_MM_FROUND_TO_POS_INF | SIMDE_MM_FROUND_NO_EXC);
+                float lo[4], hi[4];
+                simde_mm_storeu_ps(lo, low);
+                simde_mm_storeu_ps(hi, high);
+                const int32_t x0 = int32_t(fctiwz(double(lo[3]))), x1 = int32_t(fctiwz(double(hi[3])));
+                const int32_t z0 = int32_t(fctiwz(double(lo[1]))), z1 = int32_t(fctiwz(double(hi[1])));
+                if (x0 <= x1) {
+                    uint32_t rowHash = uint32_t(x0) * 0x8DA6B343u;
+                    for (uint32_t xs = uint32_t(x1 - x0) + 1; xs; --xs, rowHash -= 0x72594CBDu) {
+                        if (z0 > z1)
+                            continue;
+                        const uint32_t row = rowHash + levelHash;
+                        uint32_t colHash = uint32_t(z0) * 0x27E9C7BFu;
+                        for (uint32_t zs = uint32_t(z1 - z0) + 1; zs; --zs, colHash += 0x27E9C7BFu) {
+                            const uint32_t bins = ld32(base, grid + 72), hash = row - colHash;
+                            const uint32_t index = bins ? hash % bins : hash, bucket = index * 4;
+                            const uint32_t stamp = ld32(base, grid + 96), mark = ld32(base, grid + 112) + bucket;
+                            if (ld32(base, mark) == stamp)
+                                continue;
+                            st32(base, mark, stamp);
+                            const uint32_t head = ld32(base, ld32(base, grid + 88) + bucket);
+                            if (!head)
+                                continue;
+                            if (cache && index < cache->lists.size()) {
+                                CachedList &list = cache->lists[index];
+                                if (!list.valid || list.head != head)
+                                    fill(list, base, head);
+                                tested += uint32_t(list.count);
+                                hits.clear();
+                                const float *axes = list.axes.data(), *pads = list.pads.data(), *bounds = list.bounds.data();
+                                const size_t stride = list.groups * 4, gp = list.groupsPadded;
+                                for (size_t g0 = 0; g0 < gp; g0 += 4) {
+                                    auto miss = simde_mm_setzero_ps();
+                                    for (int k = 0; k < 3; ++k) {
+                                        miss = simde_mm_or_ps(miss, simde_mm_cmpgt_ps(sLow[k], simde_mm_loadu_ps(bounds + gp * (3 + k) + g0)));
+                                        miss = simde_mm_or_ps(miss, simde_mm_cmplt_ps(sHigh[k], simde_mm_loadu_ps(bounds + gp * k + g0)));
+                                    }
+                                    for (unsigned live = ~unsigned(simde_mm_movemask_ps(miss)) & 15u; live; live &= live - 1) {
+                                        const size_t i = (g0 + size_t(__builtin_ctz(live))) * 4;
+                                        auto out = simde_mm_setzero_ps();
+                                        for (int k = 0; k < 3; ++k) {
+                                            const auto d = simde_mm_sub_ps(mid[k], simde_mm_loadu_ps(axes + stride * k + i));
+                                            const auto lim = simde_mm_add_ps(simde_mm_loadu_ps(pads + stride * k + i), reach[k]);
+                                            out = simde_mm_or_ps(out, simde_mm_cmpgt_ps(absolute(d), lim));
+                                        }
+                                        unsigned pass = ~unsigned(simde_mm_movemask_ps(out)) & 15u;
+                                        if (i + 4 > list.count)
+                                            pass &= (1u << (list.count - i)) - 1;
+                                        for (; pass; pass &= pass - 1) {
+                                            const size_t j = i + size_t(__builtin_ctz(pass));
+                                            if (inside(list.lows[j], list.highs[j]))
+                                                hits.push_back(uint64_t(list.order[j]) << 32 | list.nodes[j]);
+                                        }
+                                    }
+                                }
+                                if (hits.size() > 1)
+                                    std::sort(hits.begin(), hits.end());
+                                if (cacheVerify) [[unlikely]] {
+                                    size_t at = 0, live = 0;
+                                    bool same = true;
+                                    for (uint32_t node = head; node; node = ld32(base, node + 32), ++live)
+                                        if (inside(load(base, node), load(base, node + 16)))
+                                            same = same && at < hits.size() && uint32_t(hits[at++]) == node;
+                                    same = same && at == hits.size() && live == list.count;
+                                    ++verifyChecked;
+                                    if (!same)
+                                        ++verifyBad;
+                                    if (!same || verifyChecked % 500000 == 0)
+                                        std::fprintf(stderr, "[nier-sq] conferidos %llu baldes, %llu diferentes (esfera)\n",
+                                                     (unsigned long long)verifyChecked, (unsigned long long)verifyBad);
+                                }
+                                for (const uint64_t hit : hits) {
+                                    st32(base, result + ld32(base, count) * 4, uint32_t(hit));
+                                    st32(base, count, ld32(base, count) + 1);
+                                }
+                            } else {
+                                for (uint32_t node = head, next; node; node = next) {
+                                    next = ld32(base, node + 32);
+                                    __builtin_prefetch(base + next);
+                                    ++tested;
+                                    if (inside(load(base, node), load(base, node + 16))) {
+                                        st32(base, result + ld32(base, count) * 4, node);
+                                        st32(base, count, ld32(base, count) + 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cell = xyz(simde_mm_mul_ps(cell, grow));
+            ++level;
+            enabled >>= 1;
+            levelHash += 0xCB1AB31Fu;
+            if (level >= int32_t(ld32(base, grid + 68)))
+                break;
+        }
+    ctx.fpscr.disableFlushMode();
+    st32(base, grid, tested);
+    ctx.r3.u64 = ld32(base, count);
+}
 } // namespace
 NIER_DECOMP(sub_825C3C20) {
     static thread_local bool declared = false;
@@ -387,3 +574,17 @@ NIER_DECOMP(sub_825C3C20) {
     sweepSegment(ctx, base);
 }
 NIER_VERIFY_SPEC(sub_825C3C20, 0x825C3C20, "fixture=spatial_hash");
+
+// NIER_SPHERE=0 devolve a consulta por esfera à tradução original (A/B no aparelho sem outra build).
+DECLARE_REX_FUNC(__imp__sub_825C4160);
+NIER_DECOMP(sub_825C4160) {
+#if !defined(NIER_VERIFY)
+    static const bool translated = std::getenv("NIER_SPHERE") && std::getenv("NIER_SPHERE")[0] == '0';
+    if (translated) [[unlikely]] {
+        call_guest(ctx, base, __imp__sub_825C4160);
+        return;
+    }
+#endif
+    sphereQuery(ctx, base);
+}
+NIER_VERIFY_SPEC(sub_825C4160, 0x825C4160, "fixture=spatial_hash");
