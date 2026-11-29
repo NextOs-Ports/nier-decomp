@@ -90,5 +90,16 @@ int main() {
         resRef(A.data(), S.data(), 300, 128, st, p0, a0, n0, 0); resample(B.data(), S.data(), 300, 128, st, p1, a1, n1, 0);
         err = std::max(err, diff(A, B, 128)); if (p0 != p1 || a0 != a1 || n0 != n1) { puts("resample: estado diferente"); fail = 1; } }
       if (timing) { float p = 0, a = 0, n = 0; tr = ns([&] { p = 0; resRef(A.data(), S.data(), 300, 128, 0.91875f, p, a, n, 0); }, 50000); tf = ns([&] { p = 0; resample(B.data(), S.data(), 300, 128, 0.91875f, p, a, n, 0); asm volatile("" : : "r"(B.data()) : "memory"); }, 50000); } rep("resample", err, tr, tf); }
-    return fail;
+    // Bordas: toda contagem múltipla de 8 até 512, origem/destino desalinhados, guarda depois do fim e nada zerado.
+    long bordas = 0, ruins = 0;
+    for (uint32_t n = 0; n <= 512; n += 8) for (uint32_t off = 0; off < 16; ++off) for (int op = 0; op < 3; ++op) {
+        std::vector<uint8_t> X(512 * 4 + 64), Y, Z(512 * 4 + 64); for (auto& b : X) b = 0; for (uint32_t i = 0; i < 512 + 8; ++i) { put(&X[off + 4 * i], 0.25f + rnd(0.2f)); put(&Z[(16 - off) % 16 + 4 * i], 0.25f + rnd(0.2f)); }
+        Y = X; const uint8_t* src = &Z[(16 - off) % 16];
+        if (op == 0) { mixRef(&X[off], src, 0.5, n); mix(&Y[off], src, 0.5f, n); } else if (op == 1) { addRef(&X[off], src, n); add(&Y[off], src, n); }
+        else { rampRef(&X[off], src, 1e-3, 0.25, n); ramp(&Y[off], src, 1e-3f, 0.25f, n); }
+        ++bordas; bool ok = true; for (uint32_t i = 0; i < 520; ++i) { const float v = get(&Y[off + 4 * i]); ok &= std::fabs(get(&X[off + 4 * i]) - v) <= 1.f / 65536 && v != 0; }
+        ruins += !ok;
+    }
+    printf("bordas (mistura, soma, rampa): %ld casos, %ld ruins\n", bordas, ruins);
+    return fail || ruins;
 }
