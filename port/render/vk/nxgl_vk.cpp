@@ -337,11 +337,30 @@ struct GProg {
   float preRatio = 1;  // custo do PS do recorte / PS inteiro (por linhas do corpo)
 };
 
-std::unordered_map<GLuint, GBuf> g_bufs;
-std::unordered_map<GLuint, GTex> g_texs;
-std::unordered_map<GLuint, GFbo> g_fbos;
-std::unordered_map<GLuint, GShader> g_shaders;
-std::unordered_map<GLuint, GProg> g_progs;
+// Objeto por nome GL com índice direto: os nomes crescem de um em um e a busca no hash custava 5 % da thread de replay
+// (lista ligada fora do cache). Os nós continuam no unordered_map (endereço estável); nome fora da faixa cai nele.
+template <class T> class NameMap {
+ public:
+  using value_type = std::pair<const GLuint, T>;
+  struct It { value_type* p; value_type* operator->() const { return p; } value_type& operator*() const { return *p; } bool operator==(const It& o) const { return p == o.p; } };
+  T& operator[](GLuint id) { if (value_type* v = Direct(id)) return v->second; auto it = map_.try_emplace(id).first; Put(id, &*it); return it->second; }
+  T& at(GLuint id) { if (value_type* v = Direct(id)) return v->second; return map_.at(id); }
+  It find(GLuint id) { if (value_type* v = Direct(id)) return {v}; if (id < kDirect) return {nullptr}; auto it = map_.find(id); return {it == map_.end() ? nullptr : &*it}; }
+  It end() { return {nullptr}; }
+  void erase(GLuint id) { if (id < index_.size()) index_[id] = nullptr; map_.erase(id); }
+  void erase(It it) { erase(GLuint(it->first)); }
+ private:
+  static constexpr GLuint kDirect = 1u << 20;
+  value_type* Direct(GLuint id) const { return id < index_.size() ? index_[id] : nullptr; }
+  void Put(GLuint id, value_type* v) { if (id >= kDirect) return; if (id >= index_.size()) index_.resize(std::max<size_t>(size_t(id) + 1, index_.size() * 2 + 1024)); index_[id] = v; }
+  std::unordered_map<GLuint, T> map_;
+  std::vector<value_type*> index_;
+};
+NameMap<GBuf> g_bufs;
+NameMap<GTex> g_texs;
+NameMap<GFbo> g_fbos;
+NameMap<GShader> g_shaders;
+NameMap<GProg> g_progs;
 GLuint g_nextName = 1;
 constexpr GLuint kBackbuffer = 0xFFFF0000u;
 uint64_t g_frameSerial = 1;
