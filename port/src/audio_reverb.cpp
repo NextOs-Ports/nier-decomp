@@ -11,6 +11,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #ifndef NIER_REVERB_TEST
 extern "C" void __imp__sub_824E1800(PPCContext&, uint8_t*);
@@ -138,6 +142,175 @@ void Block(uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2,
   for (int k = 0; k < 5; ++k) st32(b, r[k].at + 16, r[k].index);
   for (int k = 0; k < 9; ++k) c[k].store(b);
 }
+
+#if defined(__aarch64__)
+#define NIER_REVERB_FAST 1
+// Mesmo reverb em blocos de 4 amostras com NEON em float (fma de um arredondamento; diferença de ULP em relação ao
+// Block). Passa-tudo e matriz andam no tempo; os combs andam entre si (8 nas pistas e o nono escalar). Só vale com
+// todo atraso >= 4 (ou zero), anel >= 8 e saídas iguais ou separadas; senão quem chama usa o Block.
+// NIER_AUDIO_FAST=0 desliga.
+namespace {
+inline float32x4_t g4(const uint8_t* b, uint32_t buf, uint32_t pos, uint32_t mask) {
+  if (pos + 3 <= mask) return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(b + buf + pos * 4)));
+  float v[4];
+  for (uint32_t i = 0; i < 4; ++i) v[i] = ldf(b, buf + ((pos + i) & mask) * 4);
+  return vld1q_f32(v);
+}
+inline void p4(uint8_t* b, uint32_t buf, uint32_t pos, uint32_t mask, float32x4_t x) {
+  if (pos + 3 <= mask) { vst1q_u8(b + buf + pos * 4, vrev32q_u8(vreinterpretq_u8_f32(x))); return; }
+  float v[4]; vst1q_f32(v, x);
+  for (uint32_t i = 0; i < 4; ++i) stf(b, buf + ((pos + i) & mask) * 4, v[i]);
+}
+inline void tr4(float32x4_t* v) {
+  const float32x4_t a = vtrn1q_f32(v[0], v[1]), c = vtrn2q_f32(v[0], v[1]), d = vtrn1q_f32(v[2], v[3]), e = vtrn2q_f32(v[2], v[3]);
+  v[0] = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(a), vreinterpretq_f64_f32(d)));
+  v[1] = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(c), vreinterpretq_f64_f32(e)));
+  v[2] = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(a), vreinterpretq_f64_f32(d)));
+  v[3] = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(c), vreinterpretq_f64_f32(e)));
+}
+}  // namespace
+
+bool FastOk(const uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2, uint32_t out3, uint32_t count) {
+  auto ok = [&](uint32_t at) {
+    const uint32_t mask = ld32(b, at + 20), d = ld32(b, at + 12) & mask;
+    return mask >= 7 && (d == 0 || d >= 4) && uint64_t(ld32(b, at + 4)) + 4ull * mask + 4 <= (1ull << 32);
+  };
+  if (!ok(st + 1828)) return false;
+  for (uint32_t a : {1648u, 1684u, 1720u, 1756u, 1792u}) if (!ok(st + a)) return false;
+  for (int k = 0; k < 9; ++k) if (!ok(st + 28 + 180 * k)) return false;
+  const uint32_t o[4] = {out0, out1, out2, out3};
+  for (int i = 0; i < 4; ++i) {
+    if (uint64_t(o[i]) + 4ull * count > (1ull << 32)) return false;
+    for (int j = 0; j < i; ++j) {
+      const uint32_t d = o[i] > o[j] ? o[i] - o[j] : o[j] - o[i];
+      if (d && d < 4ull * count) return false;
+    }
+  }
+  return true;
+}
+
+// count é múltiplo de 4.
+void BlockFast(uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2, uint32_t out3, uint32_t count,
+               bool constInput, double input) {
+  Ring pre, r[5];
+  pre.load(b, st + 1828);
+  static constexpr uint32_t kAp[5] = {1648, 1684, 1720, 1756, 1792};
+  float k[5], g[5];
+  for (int i = 0; i < 5; ++i) { r[i].load(b, st + kAp[i]); k[i] = ldf(b, st + kAp[i] + 28); g[i] = ldf(b, st + kAp[i] + 32); }
+  const float preGain = ldf(b, st + 1860) * ldf(b, kPreGain);
+  Comb c[9];
+  for (int i = 0; i < 9; ++i) c[i].load(b, st + 28 + 180 * i);
+  const float mA = ldf(b, kMixA), mB = ldf(b, kMixB), mC = ldf(b, kMixC), mD = ldf(b, kMixD);
+  const float mE = ldf(b, kMixE), mF = ldf(b, kMixF), mG = ldf(b, kMixG), mH = ldf(b, kMixH);
+  struct G { float32x4_t b0, b1, b2, a1, a2, sc, lp1, lp2, ap0, ap1; } q[2];
+  for (int j = 0; j < 2; ++j) {
+    auto lane = [&](auto f) { const float v[4] = {float(f(c[4 * j])), float(f(c[4 * j + 1])), float(f(c[4 * j + 2])), float(f(c[4 * j + 3]))}; return vld1q_f32(v); };
+    q[j] = {lane([](Comb& x) { return x.b0; }), lane([](Comb& x) { return x.b1; }), lane([](Comb& x) { return x.b2; }),
+            lane([](Comb& x) { return x.a1; }), lane([](Comb& x) { return x.a2; }), lane([](Comb& x) { return x.scale; }),
+            lane([](Comb& x) { return x.lp1; }), lane([](Comb& x) { return x.lp2; }), lane([](Comb& x) { return x.ap0; }),
+            lane([](Comb& x) { return x.ap1; })};
+  }
+  const float n_b0 = c[8].b0, n_b1 = c[8].b1, n_b2 = c[8].b2, n_a1 = c[8].a1, n_a2 = c[8].a2, n_sc = c[8].scale;
+  float n_lp1 = c[8].lp1, n_lp2 = c[8].lp2, n_ap0 = c[8].ap0, n_ap1 = c[8].ap1;
+  const float32x4_t constIn = vdupq_n_f32(float(input));
+  for (uint32_t i = 0; i < count; i += 4) {
+    const uint32_t o = 4 * i;
+    const float32x4_t in = constInput ? constIn : vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(b + out0 + o)));
+    float32x4_t x = g4(b, pre.buf, (pre.index - pre.delay + 1) & pre.mask, pre.mask);
+    p4(b, pre.buf, (pre.index + 1) & pre.mask, pre.mask, vmulq_n_f32(in, preGain));
+    pre.index = (pre.index + 4) & pre.mask;
+    for (int s = 0; s < 5; ++s) {
+      Ring& z = r[s];
+      const float32x4_t d = g4(b, z.buf, (z.index - z.delay + 1) & z.mask, z.mask);
+      p4(b, z.buf, (z.index + 1) & z.mask, z.mask, vfmaq_n_f32(x, d, k[s]));
+      z.index = (z.index + 4) & z.mask;
+      const float32x4_t kx = vmulq_n_f32(x, k[s]);
+      x = vfmaq_n_f32(vnegq_f32(kx), d, g[s]);
+    }
+    float32x4_t t[9];
+    for (int j = 0; j < 9; ++j) t[j] = g4(b, c[j].ring, (c[j].index - c[j].delay + 1) & c[j].mask, c[j].mask);
+    float xs[4]; vst1q_f32(xs, x);
+    for (int j = 0; j < 2; ++j) {
+      G& z = q[j];
+      float32x4_t v[4] = {t[4 * j], t[4 * j + 1], t[4 * j + 2], t[4 * j + 3]};
+      tr4(v);
+      for (int n = 0; n < 4; ++n) {
+        const float32x4_t d = v[n];
+        float32x4_t acc = vfmaq_f32(vmulq_f32(z.b2, z.lp2), z.b0, d);
+        acc = vfmaq_f32(acc, z.b1, z.lp1);
+        acc = vfmsq_f32(acc, z.a2, z.ap1);
+        acc = vfmsq_f32(acc, z.a1, z.ap0);
+        z.lp2 = z.lp1; z.lp1 = d; z.ap1 = z.ap0; z.ap0 = acc;
+        v[n] = vaddq_f32(vmulq_f32(z.sc, acc), vdupq_n_f32(xs[n]));
+      }
+      tr4(v);
+      for (int n = 0; n < 4; ++n) {
+        Comb& e = c[4 * j + n];
+        p4(b, e.ring, (e.index + 1) & e.mask, e.mask, v[n]);
+        e.index = (e.index + 4) & e.mask;
+      }
+    }
+    {
+      float d[4], w[4]; vst1q_f32(d, t[8]);
+      for (int n = 0; n < 4; ++n) {
+        float acc = __builtin_fmaf(n_b0, d[n], n_b2 * n_lp2);
+        acc = __builtin_fmaf(n_b1, n_lp1, acc);
+        acc = __builtin_fmaf(-n_a2, n_ap1, acc);
+        acc = __builtin_fmaf(-n_a1, n_ap0, acc);
+        n_lp2 = n_lp1; n_lp1 = d[n]; n_ap1 = n_ap0; n_ap0 = acc;
+        w[n] = n_sc * acc + xs[n];
+      }
+      p4(b, c[8].ring, (c[8].index + 1) & c[8].mask, c[8].mask, vld1q_f32(w));
+      c[8].index = (c[8].index + 4) & c[8].mask;
+    }
+    const float32x4_t a3 = vmulq_n_f32(t[1], mA), a2 = vmulq_n_f32(t[1], mB);
+    const float32x4_t b6 = vnegq_f32(vfmsq_n_f32(a3, t[0], mC));
+    const float32x4_t b5 = vfmaq_n_f32(a2, t[6], mD);
+    const float32x4_t b4 = vaddq_f32(b6, t[2]);
+    const float32x4_t b3 = vfmaq_n_f32(b5, t[8], mE);
+    const float32x4_t b2 = vfmsq_n_f32(b4, t[3], mB);
+    const float32x4_t b0 = vfmaq_n_f32(b3, t[5], mF);
+    const float32x4_t c12 = vfmaq_n_f32(b2, t[5], mD);
+    const float32x4_t c6 = vfmaq_n_f32(b0, t[3], mA);
+    const float32x4_t m5 = vfmaq_n_f32(c12, t[7], mE);
+    const float32x4_t m4 = vfmaq_n_f32(c6, t[4], mC);
+    const float32x4_t m3 = vfmaq_n_f32(m5, t[6], mF);
+    const float32x4_t m2 = vfmaq_n_f32(m4, t[7], mG);
+    const float32x4_t m1 = vfmaq_n_f32(m3, t[8], mG);
+    const float32x4_t c0 = vfmaq_n_f32(m2, t[0], mH);
+    const float32x4_t left = vfmaq_n_f32(m1, t[4], mH), right = vaddq_f32(c0, t[2]);
+    auto out = [&](uint32_t at, float32x4_t v) { vst1q_u8(b + at, vrev32q_u8(vreinterpretq_u8_f32(v))); };
+    out(out0 + o, left); out(out1 + o, right); out(out2 + o, vnegq_f32(right));
+    out(out3 + o, vnegq_f32(vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(b + out0 + o)))));
+  }
+  st32(b, pre.at + 16, pre.index);
+  for (int i = 0; i < 5; ++i) st32(b, r[i].at + 16, r[i].index);
+  for (int j = 0; j < 2; ++j) {
+    float v[4];
+    auto back = [&](float32x4_t x, auto f) { vst1q_f32(v, x); for (int n = 0; n < 4; ++n) f(c[4 * j + n]) = v[n]; };
+    back(q[j].lp1, [](Comb& e) -> float& { return e.lp1; });
+    back(q[j].lp2, [](Comb& e) -> float& { return e.lp2; });
+    back(q[j].ap0, [](Comb& e) -> float& { return e.ap0; });
+    back(q[j].ap1, [](Comb& e) -> float& { return e.ap1; });
+  }
+  c[8].lp1 = n_lp1; c[8].lp2 = n_lp2; c[8].ap0 = n_ap0; c[8].ap1 = n_ap1;
+  for (int j = 0; j < 9; ++j) c[j].store(b);
+}
+#endif
+
+// Escolhe o caminho: blocos de 4 no NEON quando permitido, sobra (e o resto dos casos) no Block.
+void Run(uint8_t* b, uint32_t st, uint32_t out0, uint32_t out1, uint32_t out2, uint32_t out3, uint32_t count, bool constInput, double input) {
+#ifdef NIER_REVERB_FAST
+  static const bool fast = !std::getenv("NIER_AUDIO_FAST") || std::atoi(std::getenv("NIER_AUDIO_FAST")) != 0;
+  if (fast && FastOk(b, st, out0, out1, out2, out3, count)) {
+    const uint32_t n = count & ~3u;
+    if (n) BlockFast(b, st, out0, out1, out2, out3, n, constInput, input);
+    out0 += 4 * n; out1 += 4 * n; out2 += 4 * n; out3 += 4 * n; count -= n;
+    if (!count) return;
+  }
+#endif
+  Block(b, st, out0, out1, out2, out3, count, constInput, input);
+}
 }  // namespace nier::reverb
 
 #ifndef NIER_REVERB_TEST
@@ -165,7 +338,7 @@ extern "C" void sub_824E1800(PPCContext& ctx, uint8_t* base) {
   const uint32_t out2 = channels > 2 ? ld32(base, desc + 8) : 0;
   const uint32_t count = channels > 3 ? ld32(base, desc + 72) : 0, out3 = channels > 3 ? ld32(base, desc + 12) : 0;
   const bool constInput = base[desc + 80] == 0;
-  if (count) nier::reverb::Block(base, st, out0, out1, out2, out3, count, constInput, double(nier::reverb::ldf(base, 0x820454E0)));
+  if (count) nier::reverb::Run(base, st, out0, out1, out2, out3, count, constInput, double(nier::reverb::ldf(base, 0x820454E0)));
   for (int k = 0; k < 4; ++k) base[desc + 80 + k] = 1;
   nier::reverb::st32(base, desc + 68, 4);
   ctx.r11.s64 = 1;
