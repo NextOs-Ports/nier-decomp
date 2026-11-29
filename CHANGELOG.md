@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- Lote 12: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O lote inclui o processamento de ganho fixo e variável por canal, montagem de pacotes, mistura de múltiplas vozes, consulta de intervalo de animação e empacotamento de campos do estado gráfico.
+
 - Lote 11: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O misturador de vozes distribui os canais ativos, aplica a matriz de ganhos e interpola o volume por amostra. O lote também reconstrói a criação e a substituição de 98 tipos de pedidos de estado, respeitando a prioridade, a liberação do objeto antigo e a restauração do contexto de alocação.
 
 - Mais 100 funções do Xbox 360 foram reconstruídas em C++, chegando a 200 nos dez lotes. No PC, o novo grupo reduziu em 34,7% a soma dos tempos por chamada com o mesmo peso por função.

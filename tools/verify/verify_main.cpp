@@ -65,7 +65,7 @@ int g_callargs = 6;
 bool g_callret_ptr = false;
 bool g_resample_source = false;
 bool g_range_callback = false;
-bool g_factory_fixture = false, g_voice_matrix = false;
+bool g_factory_fixture = false, g_voice_matrix = false, g_gain_packet = false;
 
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
@@ -135,6 +135,18 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
       std::memcpy(&dst, base + packet + 4*ch, 4);
       std::memcpy(base + __builtin_bswap32(dst), base + kScratch + 0x20000 + 516*ch, samples*4);
       base[packet + 80 + ch] = (base[kScratch + 0x5403] >> ch) & 1;
+    }
+  }
+  if (g_gain_packet) {
+    const uint32_t packet = ctx.r4.u32;
+    const unsigned channels = base[kScratch+0x5400];
+    const uint32_t be = __builtin_bswap32(channels);
+    std::memcpy(base+packet+68,&be,4);
+    for (unsigned ch=0; ch<channels; ++ch) {
+      base[packet+80+ch] = (base[kScratch+0x5403] >> ch) & 1;
+      uint32_t address;
+      std::memcpy(&address,base+packet+ch*4,4);
+      if (address) std::memcpy(base+__builtin_bswap32(address),base+kScratch+0x20000+ch*516,512);
     }
   }
   g_calls.push_back(c);
@@ -524,7 +536,8 @@ int main(int argc, char** argv) {
     g_callret_ptr = spec.count("callret") && spec["callret"].kind == "ptr";
     g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
     g_factory_fixture = spec.count("fixture") && spec["fixture"].kind == "priority_factory";
-    g_voice_matrix = spec.count("fixture") && spec["fixture"].kind == "voice_matrix";
+    g_voice_matrix = spec.count("fixture") && (spec["fixture"].kind == "voice_matrix" || spec["fixture"].kind == "voice_bus");
+    g_gain_packet = spec.count("fixture") && spec["fixture"].kind == "voice_gain";
     g_range_callback = spec.count("fixture") && spec["fixture"].kind == "range_callback";
     g_nan_payload_ok = spec.count("nan") && spec["nan"].kind == "payload";
     std::mt19937_64 rng(0x4E4945520000ull ^ e.addr);
@@ -576,15 +589,38 @@ int main(int argc, char** argv) {
           put(child + 8, i % 3 == 1 ? INT32_MAX : 0x80000000u);
           put(kScratch + 0x5504, 0x82000000 + uint32_t(rng()%4096));
           s[0x5400] = i % 7 != 0;
-        } else if (fixture == "voice_matrix") {
+        } else if (fixture == "voice_gain") {
+          in.r3.u64=object; in.r4.u64=data;
+          put(object+8,object+512); put(object+512,i%9?kScratch:0);
+          const unsigned gains[] = {0x3f800000,0,0x3f000000,0x3e800000,0xbf000000};
+          put(object+260,gains[i%5]); put(object+264,i%3 ? gains[i%5] : 0x3f400000);
+          in.f1.f64=i%3 ? 1.0 : 0.75;
+          const uint32_t env=data+2048;
+          put(object+28,0x3f800000); put(object+32,i%31); put(object+36,i%4);
+          put(object+232,i%4 ? env : 0);
+          for (unsigned j=0;j<4;++j) {
+            put(env+20*j,0x3B800000); put(env+20*j+4,0x3f000000);
+            put(env+20*j+8,1); put(env+20*j+12,(j+1)*32); put(env+20*j+16,0);
+          }
+          put(env+80,4); put(env+88,0x3f400000); put(env+92,0);
+          s[0x5400]=rng()%9; s[0x5403]=uint8_t(rng());
+          put(data+64,8); put(data+68,0); put(data+72,i%129); put(data+76,0x473b8000);
+          for (unsigned ch=0; ch<8; ++ch) put(data+4*ch,(i+ch)%11 ? kScratch+0x28000+ch*516 : 0);
+        } else if (fixture == "voice_matrix" || fixture == "voice_bus") {
           const uint32_t output = object, voice = data;
           in.r4.u64 = output; in.r5.u64 = voice;
           put(voice, kScratch);
+          if (fixture == "voice_bus") {
+            const uint32_t bus=data+1024, slots=data+1152;
+            in.r3.u64=bus;
+            put(bus+32,i%4); put(bus+40,slots);
+            put(slots,voice); put(slots+4,0); put(slots+8,voice);
+          }
           const unsigned samples = (1 + i%8)*8, channels = 1+i%8;
           s[0x5400] = channels; s[0x5401] = samples; s[0x5402] = i%7 != 0; s[0x5403] = uint8_t(rng());
           put(output+64, 1 + rng()%16); put(output+72,samples);
           for (unsigned ch=0; ch<16; ++ch)
-            put(output+ch*4, (i+ch)%11 ? kScratch+0x28000+ch*516 : 0);
+            put(output+ch*4, fixture == "voice_bus" || (i+ch)%11 ? kScratch+0x28000+ch*516 : 0);
           for (unsigned n=0; n<72; ++n) {
             const uint32_t gains[] = {0,0x3f800000,0x3f000000,0xbf000000};
             const uint32_t gain = gains[rng()%4];
