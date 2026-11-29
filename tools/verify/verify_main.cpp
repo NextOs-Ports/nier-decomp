@@ -531,6 +531,72 @@ int main(int argc, char** argv) {
         const int hit = count > 0 && i % 3 ? int(rng() % count) : -1;
         for (int j = 0; j < count; ++j) put(pos+4+108*j,j == hit || (j == hit+1 && hit>=0 && i%2) ? in.r4.u32 : uint32_t(rng()));
       }
+      if (auto it = spec.find("fixture"); it != spec.end()) {
+        const auto& fixture = it->second.kind;
+        auto put = [&](uint32_t address, uint32_t value) {
+          value = __builtin_bswap32(value);
+          std::memcpy(s.data() + (address - kScratch), &value, 4);
+        };
+        const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
+        if (fixture == "audio_free_blocks") {
+          in.r3.u64 = object;
+          constexpr uint32_t alignments[] = {0, 8, 16, 32, 24, 257, 65535};
+          in.r5.u64 = alignments[i % 7];
+          in.r4.u64 = i % 8 == 0 ? uint32_t(rng()) : rng() % 192;
+          put(object + 20, data);
+          for (unsigned n = 0; n < 12; ++n) {
+            const uint32_t entry = data + 64*n;
+            put(entry, n < 11 ? entry + 64 : 0);
+            put(entry + 8, i % 6 == 0 ? in.r4.u32 : rng() % 128);
+            put(entry + 12, uint32_t(rng() % 2) << 24 | uint32_t(rng() % 3) << 16 | uint32_t(rng() % 32));
+            put(entry + 16, uint32_t(rng() % 96) << 16);
+          }
+        } else if (fixture == "audio_packet_header") {
+          put(in.r3.u32, (i % 2 ? 0x80010000u : 0u) | (rng() & 0xffff));
+        } else if (fixture == "audio_slots") {
+          in.r3.u64 = object;
+          const unsigned count = rng() % 65;
+          put(object + 32, count);
+          put(object + 40, data);
+          put(object + 44, data + 512);
+          const unsigned freeSlot = count && i % 3 ? rng() % count : count;
+          for (unsigned n = 0; n < count; ++n) put(data + n*4, n == freeSlot ? 0 : 1 + n);
+        } else if (fixture == "loop_cursor") {
+          in.r3.u64 = object;
+          put(object + 108, data);
+          put(data + 84, i % 7 == 0 ? 0 : i % 2 ? rng() % 128 : uint32_t(rng()));
+          s[object - kScratch + 1824] = i % 4;
+          put(object + 1828, i % 5 ? rng() % 48 : uint32_t(rng()));
+          put(object + 1832, i % 6 == 0 ? 0 : i % 5 ? rng() % 48 : uint32_t(rng()));
+        } else if (fixture == "optional_callback") {
+          in.r3.u64 = object;
+          put(object + 16, i % 4 ? kFakeFn + 4*(rng() % kFakeCount) : 0);
+        } else if (fixture == "scene_ids") {
+          in.r3.u64 = object;
+          const int count = i % 8 ? int(rng() % 97) : -1;
+          put(object + 4, uint32_t(count));
+          const int match = count > 0 && i % 3 ? int(rng() % count) : -1;
+          for (int n = 0; n < count; ++n) put(object + 12 + 4*n,
+              uint32_t(n == match ? in.r4.u16 : rng() & 0xffff) << 16);
+        } else if (fixture == "record_list") {
+          for (unsigned n = 0; n < 4; ++n) {
+            put(data + n*8, data + ((n + 1) % 4)*8);
+            put(data + n*8 + 4, data + ((n + 3) % 4)*8);
+          }
+          in.r4.u64 = data + (rng() % 4)*8;
+          in.r5.u64 = data + (rng() % 4)*8;
+        } else if (fixture == "vector_copy_overlap") {
+          if (i % 3) in.r3.u64 = in.r4.u32 + (i % 3 == 1 ? 16 : -16);
+        } else if (fixture == "record_queue") {
+          in.r3.u64 = object;
+          const uint32_t dest = data + i % 16;
+          put(object + 4, i % 4 == 0 ? 47 : 128);
+          put(object + 12, dest);
+          put(object + 16, i % 7 ? dest : 0);
+          put(object + 20, i % 11 == 0);
+          if (i % 3 == 0) in.r4.u64 = data + 16;
+        }
+      }
       if (spec.count("fixture") && spec["fixture"].kind == "range_alias") {
         switch (i % 6) {
           case 1: in.r5 = in.r3; break;

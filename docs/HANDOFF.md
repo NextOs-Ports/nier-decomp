@@ -2,7 +2,7 @@
 
 ## Reconstruções em lotes de 20
 
-A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A comparação de tempo no PC usa chamadas isoladas. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
+A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A segunda rodada cobriu mais 20, incluindo a procura de blocos livres, a busca de identificadores e os limites de malhas. A comparação de tempo no PC usa chamadas isoladas. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
 
 ## Água e neblina da vila em 28/11/2026
 

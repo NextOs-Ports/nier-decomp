@@ -24176,11 +24176,15 @@
    "address": 2182645544,
    "size": 88,
    "name": "sub_82188728",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 88,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2182645632,
@@ -79738,11 +79742,15 @@
    "address": 2184408888,
    "size": 64,
    "name": "sub_82336F38",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 64,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2184408952,
@@ -89510,11 +89518,15 @@
    "address": 2184638232,
    "size": 136,
    "name": "sub_8236EF18",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 136,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2184638368,
@@ -163782,11 +163794,15 @@
    "address": 2186232968,
    "size": 92,
    "name": "sub_824F4488",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 92,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_block_search.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186233064,
@@ -167234,11 +167250,15 @@
    "address": 2186282944,
    "size": 128,
    "name": "sub_825007C0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 128,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_block_search.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186283072,
@@ -168538,11 +168558,15 @@
    "address": 2186312144,
    "size": 204,
    "name": "sub_825079D0",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 204,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_block_search.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186312352,
@@ -169678,11 +169702,15 @@
    "address": 2186323480,
    "size": 24,
    "name": "sub_8250A618",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 24,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_block_search.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186323504,
@@ -170034,11 +170062,15 @@
    "address": 2186328976,
    "size": 100,
    "name": "sub_8250BB90",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 100,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_block_search.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186329080,
@@ -197168,11 +197200,15 @@
    "address": 2186715936,
    "size": 28,
    "name": "sub_8256A320",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 28,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186715968,
@@ -197408,11 +197444,15 @@
    "address": 2186717000,
    "size": 132,
    "name": "sub_8256A748",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 132,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186717136,
@@ -202790,11 +202830,15 @@
    "address": 2186825912,
    "size": 76,
    "name": "sub_825850B8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 76,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186825992,
@@ -203834,11 +203878,15 @@
    "address": 2186855264,
    "size": 48,
    "name": "sub_8258C360",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 48,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186855312,
@@ -206069,11 +206117,15 @@
    "address": 2186881632,
    "size": 28,
    "name": "sub_82592A60",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 28,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186881664,
@@ -213180,11 +213232,15 @@
    "address": 2186994032,
    "size": 76,
    "name": "sub_825AE170",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 76,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186994112,
@@ -213374,11 +213430,15 @@
    "address": 2187018488,
    "size": 192,
    "name": "sub_825B40F8",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 192,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187018680,
@@ -214314,11 +214374,15 @@
    "address": 2187034120,
    "size": 108,
    "name": "sub_825B7E08",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 108,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187034232,
@@ -214414,11 +214478,15 @@
    "address": 2187036688,
    "size": 56,
    "name": "sub_825B8810",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 56,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187036744,
@@ -215816,11 +215884,15 @@
    "address": 2187109968,
    "size": 96,
    "name": "sub_825CA650",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 96,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187110064,
@@ -229168,11 +229240,15 @@
    "address": 2187328104,
    "size": 32,
    "name": "sub_825FFA68",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 32,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/d3d/resource_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187328136,
@@ -229306,11 +229382,15 @@
    "address": 2187331928,
    "size": 80,
    "name": "sub_82600958",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 80,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/scene_records.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2187332008,
