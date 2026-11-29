@@ -1,5 +1,6 @@
 #include <nier/decomp.h>
 
+#include "audio_fast.h"
 #include <cmath>
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -32,6 +33,13 @@ NIER_DECOMP(sub_824F3F30) {
     ctx.fpscr.disableFlushMode();
     const uint64_t bytes = ((uint64_t(ctx.r5.u32) + 7) / 8) * 32;
     const uint32_t src = ctx.r4.u32, dst = ctx.r3.u32;
+    if (nier::audio_fast::on() && (dst <= src || uint64_t(dst) >= uint64_t(src) + bytes) && src + bytes <= (1ull << 32) &&
+        dst + bytes <= (1ull << 32)) {
+        nier::audio_fast::mix(base + dst, base + src, float(ctx.f1.f64), uint32_t(bytes / 4));
+        ctx.r3.u64 = uint64_t(uint32_t(dst + bytes - 4)) + 4;
+        ctx.r4.u64 = uint64_t(uint32_t(src + bytes - 4)) + 4;
+        return;
+    }
 #if defined(__aarch64__)
     // For forward overlap the PPC can read a sample just written in this group.
     const bool independent = dst <= src || uint64_t(dst) >= uint64_t(src) + bytes;

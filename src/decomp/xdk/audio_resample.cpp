@@ -1,4 +1,5 @@
 #include <nier/decomp.h>
+#include "audio_fast.h"
 #include <cmath>
 #include <limits>
 
@@ -70,7 +71,9 @@ NIER_DECOMP(sub_824FF5C0) {
                 prev = ldf(base, old);
                 next = ldf(base, recent);
             }
-            for (uint32_t i = 0; i < frames; ++i) {
+            if (nier::audio_fast::on())
+                nier::audio_fast::resample(base + out, base + ptr, count, frames, step, phase, prev, next, consumed);
+            else for (uint32_t i = 0; i < frames; ++i) {
                 while (!(phase < 1) && consumed < count) {
                     phase -= 1;
                     ++consumed;

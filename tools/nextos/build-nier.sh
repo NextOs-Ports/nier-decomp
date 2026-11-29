@@ -17,6 +17,8 @@ SDK=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/x1/sdk-arm64
 HOSTSDK="/mnt/ARQUIVOS/TRABALHO CLAUDE CODE/03-PORTS-E-RECEITAS/projetos/RAYMAN-ORIGINS-NEXTOS-GL-20261002/work-state/sdk/linux-amd64"
 PERFIL=${PERFIL:-/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/pgo/vila-v3.profdata}
 DATA=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-data
+# ORDEM=<lista>  ordem das funções na ligação (padrão: tools/nextos/nier-order.txt); ORDEM= (vazio) desliga
+ORDEM=${ORDEM-$PWD/tools/nextos/nier-order.txt}
 falha(){ echo "build-nier: ERRO: $*" >&2; exit 1; }
 
 for p in "$TC/bin/clang++" "$SDK/lib/cmake/rexglue" "$HOSTSDK/bin/rexglue" "$DATA/deps/dmc3-xenos-c76b074-nier" \
@@ -45,7 +47,7 @@ cmake -S port -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DREXGLUE_RECOMP_DEBUG_INFO=line-tables-only \
   -DNIER_RUNTIME_LIBRARY=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/x1/rexglue-source/out/linux-arm64/librexruntime.so \
   -DNIER_RENDER_GLES2=ON -DNIER_RENDER_VULKAN=ON -DNIER_THINLTO=ON -DNIER_DECOMP_OVERRIDES=ON \
-  -DNIER_DECOMP_OVERRIDES_LIST= -DNIER_DECOMP_EXCLUDE= "-DNIER_DECOMP_RUNS=$RODADAS" "${pgo[@]}" \
+  "-DNIER_ORDER_FILE=$ORDEM" -DNIER_DECOMP_OVERRIDES_LIST= -DNIER_DECOMP_EXCLUDE= "-DNIER_DECOMP_RUNS=$RODADAS" "${pgo[@]}" \
   -DNIER_BUILD_LIFECYCLE_PROBE=OFF -DNIER_BUILD_SERVICE_PROBE=OFF \
   -DNIER_XENOS_TRANSLATOR_DIR=$DATA/deps/dmc3-xenos-c76b074-nier -DNIER_XENOS_TRANSLATOR_PATCHED=ON \
   -DNIER_VULKAN=$SR/usr/lib/libvulkan.so -DNIER_DRM=$SR/usr/lib/libdrm.so -DNIER_DRM_INCLUDE=$SR/usr/include \

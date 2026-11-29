@@ -1,4 +1,5 @@
 #include <nier/decomp.h>
+#include "audio_fast.h"
 
 #include <algorithm>
 
@@ -36,6 +37,10 @@ NIER_DECOMP(sub_8250B078) {
     const float b = int16_t(ld16(base, state + 10)) * coeffScale;
     const float bias = ldf(base, 0x8208B1D8), step = ldf(base, 0x8206A674);
     uint32_t in = ctx.r5.u32, blocks = 0;
+    const bool fast = nier::audio_fast::on();
+    float residuals[16];
+    if (fast)
+        for (unsigned k = 0; k < 16; ++k) residuals[k] = ldf(base, 0x8208B198 + 4 * k);
     for (; blocks < limit; ++blocks) {
         for (uint32_t ch = 0; ch < ld8(base, state); ++ch) {
             const uint16_t header = ld16(base, in);
@@ -47,6 +52,15 @@ NIER_DECOMP(sub_8250B078) {
             const uint32_t history = state + 44 + 8 * ch;
             float last = ldf(base, history), older = ldf(base, history + 4);
             const uint32_t out = ld32(base, ctx.r9.u32 + 4 * ch) + 128 * blocks;
+            if (fast) {
+                float scaled[16];
+                for (unsigned k = 0; k < 16; ++k) scaled[k] = residuals[k] * scale;
+                nier::audio_fast::adpcm(base + out, base + in + 2, scaled, a, b, last, older);
+                stf(base, history, last + bias);
+                stf(base, history + 4, older + bias);
+                in += 18;
+                continue;
+            }
             for (unsigned word = 0; word < 4; ++word) {
                 uint32_t packed = ld32(base, in + 2 + 4 * word);
                 for (unsigned nibble = 0; nibble < 8; ++nibble, packed <<= 4) {

@@ -1,5 +1,6 @@
 // Buffers por canal do mixer do XAudio (XDK 9328), reconstruídos nativos.
 #include <nier/decomp.h>
+#include "audio_fast.h"
 using namespace nier::guest;
 
 namespace {
@@ -17,6 +18,14 @@ NIER_DECOMP(sub_824E0038) {
   for (uint32_t i = 0; i < count; ++i, count = ld32(base, self + 64)) {
     if (i >= 16) continue;
     const uint32_t buf = ld32(base, self + i * 4);
+    const uint64_t bytes = 4ull * ld32(base, self + 72);
+    if (bytes && nier::audio_fast::on() && !std::signbit(zero) && zero == 0 && buf + bytes <= (1ull << 32) &&
+        (buf + bytes <= self || buf >= uint64_t(self) + 96)) {
+      std::memset(base + buf, 0, size_t(bytes));
+      stf(base, buf, first);
+      st8(base, self + 80 + i, 0);
+      continue;
+    }
     stf(base, buf, first);
     uint32_t p = buf;
     for (uint32_t k = 1; k < ld32(base, self + 72); ++k) { p += 4; stf(base, p, zero); }
@@ -35,6 +44,12 @@ NIER_DECOMP(sub_824E00C8) {
   const uint32_t dst = ctx.r3.u32, src = ctx.r4.u32, count = ctx.r5.u32;
   if (count == 0) return;
   const uint32_t n = (((count - 1) >> 3) + 1) * 8;
+  if (nier::audio_fast::on() && (dst <= src || uint64_t(dst) >= src + 4ull * n) && src + 4ull * n <= (1ull << 32) &&
+      dst + 4ull * n <= (1ull << 32)) {
+    nier::audio_fast::add(base + dst, base + src, n);
+    ctx.r3.u64 = dst + n * 4;
+    return;
+  }
   for (uint32_t i = 0; i < n; ++i)
     stf(base, dst + i * 4, static_cast<float>(static_cast<double>(ldf(base, dst + i * 4)) + static_cast<double>(ldf(base, src + i * 4))));
   ctx.r3.u64 = dst + n * 4;   // o original devolve o ponteiro avançado (efeito colateral)
