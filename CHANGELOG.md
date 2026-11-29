@@ -2,7 +2,7 @@
 
 ## 2026-11-28
 
-- Dois lotes de 20 reconstruções em C++ para consultas de cena, operações de áudio e montagem de registros de desenho. Cada função passou em 2.000 comparações no PC.
+- Cinco lotes fecharam 100 reconstruções em C++ de consultas de cena, áudio, animação e comandos de desenho. Cada função passou em 2.000 comparações. No PC, a soma dos tempos por chamada caiu 47,3% com peso igual por rotina.
 
 - O atalho do Aquário desliga a neblina de distância e a névoa junto ao chão da vila. O passe da água conserva a profundidade do terreno quando a cópia da cor inclui uma limpeza de cor.
 

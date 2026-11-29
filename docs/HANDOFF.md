@@ -2,7 +2,7 @@
 
 ## Reconstruções em lotes de 20
 
-A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A segunda rodada cobriu mais 20, incluindo a procura de blocos livres, a busca de identificadores e os limites de malhas. A comparação de tempo no PC usa chamadas isoladas. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
+A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A segunda rodada cobriu mais 20, incluindo a procura de blocos livres, a busca de identificadores e os limites de malhas. Os três lotes seguintes levaram a contagem a 100. As 60 novas rotinas cobrem campos de estado da GPU, matrizes, interpolação de posição, consultas de registros e filas de áudio. A versão instalada no 132 contém os primeiros 40. A versão de 100 foi compilada e medida no PC. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
 
 ## Água e neblina da vila em 28/11/2026
 

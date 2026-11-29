@@ -108,3 +108,36 @@ NIER_DECOMP(sub_8218D330) {
     ctx.r3.u64 = uint16_t(index);
 }
 NIER_VERIFY_SPEC(sub_8218D330, 0x8218D330, "fixture=rotation_keys nan=payload");
+
+// Translation keys store XYZ triples immediately after the padded time table.
+NIER_DECOMP(sub_8218D508) {
+    const uint32_t clip = ctx.r3.u32, destination = ctx.r4.u32;
+    const uint32_t table = clip + ld32(base, clip + 152);
+    const uint32_t offset = ld32(base, table + ctx.r5.u32 * 4), track = table + offset;
+    if (!offset || !track) {
+        ctx.r3.s64 = -1;
+        return;
+    }
+    ctx.fpscr.disableFlushMode();
+    const uint32_t index = uint32_t(findKey(base, track, ctx.r7.u16, ctx.f1.f64));
+    const uint32_t data = track + ((ld16(base, track) + 2u) / 2 + index * 3) * 4;
+    auto xyz = [&](uint32_t addr) {
+        const auto bytes = simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(base + addr));
+        return nier::particle::zero_w(simde_mm_castsi128_ps(simde_mm_shuffle_epi8(bytes,
+            simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(VectorMaskL)))));
+    };
+    const Vector first = xyz(data);
+    store(base, destination, first);
+    const uint32_t time = track + (index + 1) * 2;
+    const float start = ld16(base, time), end = ld16(base, time + 2);
+    if (start < int(ld16(base, clip + 4)) - 1 && start != end) {
+        const float factor = float(ctx.f1.f64 - double(start)) / (end - start);
+        if (factor > ldf(base, 0x8200EDF0)) {
+            ctx.fpscr.enableFlushMode();
+            store(base, destination, simde_mm_add_ps(first, simde_mm_mul_ps(
+                simde_mm_sub_ps(xyz(data + 12), first), simde_mm_set1_ps(factor))));
+        }
+    }
+    ctx.r3.u64 = uint16_t(index);
+}
+NIER_VERIFY_SPEC(sub_8218D508, 0x8218D508, "fixture=translation_keys nan=payload");

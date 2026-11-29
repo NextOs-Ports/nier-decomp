@@ -116,3 +116,91 @@ NIER_DECOMP(sub_8250CBE0) {
     leave(ctx, base, ring);
 }
 NIER_VERIFY_SPEC(sub_8250CBE0, 0x8250CBE0, "fixture=audio_ring");
+
+namespace {
+// Two span queues share a pool of 16-byte nodes. Each node holds a next
+// pointer and a guest address/length pair at +8. Mode 1 permits coalescing.
+void insertSpan(PPCContext& ctx, uint8_t* base, bool front) {
+    const uint32_t queue = ctx.r3.u32, side = ctx.r4.u32, packet = ctx.r5.u32;
+    if (!ld32(base, packet + 4) || !ld32(base, packet)) return;
+    GuestFrame frame(ctx, base, 128);
+    enter(ctx, base, queue);
+    const uint32_t head = queue + 16 + side * 4;
+    uint32_t link = head, neighbor = ld32(base, head);
+    if (!front && neighbor) {
+        while (const uint32_t next = ld32(base, neighbor)) neighbor = next;
+        link = neighbor;
+    }
+    bool joined = false;
+    if (neighbor && ld32(base, queue + 12) == 1) {
+        const uint32_t start = ld32(base, packet), size = ld32(base, packet + 4);
+        const uint32_t oldStart = ld32(base, neighbor + 8), oldSize = ld32(base, neighbor + 12);
+        joined = front ? start + size == oldStart : oldStart + oldSize == start;
+        if (joined) {
+            if (front) st32(base, neighbor + 8, start);
+            st32(base, neighbor + 12, ld32(base, neighbor + 12) + ld32(base, packet + 4));
+        }
+    }
+    if (!joined) {
+        const uint32_t node = ld32(base, queue + 36);
+        if (node) {
+            st32(base, queue + 36, ld32(base, node));
+            std::memset(base + node, 0, 16);
+            st32(base, node + 8, ld32(base, packet));
+            st32(base, node + 12, ld32(base, packet + 4));
+            if (front) st32(base, node, ld32(base, head));
+            st32(base, link, node);
+        }
+    }
+    leave(ctx, base, queue);
+}
+} // namespace
+
+NIER_DECOMP(sub_8250ACE8) { insertSpan(ctx, base, false); }
+NIER_VERIFY_SPEC(sub_8250ACE8, 0x8250ACE8, "fixture=span_queue");
+NIER_DECOMP(sub_8250ADE8) { insertSpan(ctx, base, true); }
+NIER_VERIFY_SPEC(sub_8250ADE8, 0x8250ADE8, "fixture=span_queue");
+
+NIER_DECOMP(sub_8250AC10) {
+    const uint32_t queue = ctx.r3.u32, side = ctx.r4.u32, limit = ctx.r5.u32, output = ctx.r6.u32;
+    GuestFrame frame(ctx, base, 144);
+    enter(ctx, base, queue);
+    const uint32_t head = queue + 16 + side * 4, node = ld32(base, head);
+    if (node && ld32(base, node + 12) <= limit) {
+        st64(base, output, ld64(base, node + 8));
+        st32(base, head, ld32(base, node));
+        std::memset(base + node, 0, 16);
+        st32(base, node, ld32(base, queue + 36));
+        st32(base, queue + 36, node);
+    } else if (node && ld32(base, queue + 12) == 1) {
+        const uint32_t start = ld32(base, node + 8), size = ld32(base, node + 12);
+        st32(base, output, start);
+        st32(base, output + 4, limit);
+        st32(base, node + 8, start + limit);
+        st32(base, node + 12, size - limit);
+    } else {
+        clearSpan(base, output);
+    }
+    leave(ctx, base, queue);
+}
+NIER_VERIFY_SPEC(sub_8250AC10, 0x8250AC10, "fixture=span_queue");
+
+NIER_DECOMP(sub_824FFE88) {
+    const uint32_t object = ctx.r3.u32, buffer = ctx.r4.u32;
+    if (!ld32(base, object + 36)) {
+        GuestFrame frame(ctx, base, 96);
+        ctx.r3.u64 = ld32(base, ld32(base, object + 8));
+        if (ctx.r3.u32) call_virtual(ctx, base, ctx.r3.u32, 0);
+        return;
+    }
+    const uint32_t advance = ld32(base, buffer + 72);
+    st32(base, buffer + 68, 1);
+    st8(base, buffer + 80, 0);
+    ctx.fpscr.disableFlushMode();
+    const float target = ldf(base, object + 28);
+    const uint32_t total = ld32(base, object + 32) + advance;
+    st32(base, object + 32, total);
+    const float time = (float(total) / ldf(base, buffer + 76)) * ldf(base, 0x820007DC);
+    if (!(time < target)) st32(base, object + 36, 0);
+}
+NIER_VERIFY_SPEC(sub_824FFE88, 0x824FFE88, "r3=ptr r4=ptr @r3.36=range:0..1 @r3.8.0=obj");

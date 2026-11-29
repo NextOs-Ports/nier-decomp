@@ -8,8 +8,8 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Cobertura cumulativa | Funções | Bytes | Porcentagem |
 | --- | ---: | ---: | ---: |
 | Código traduzido ou reconstruído | 22441 | 5372176 | 100.00% |
-| Fonte reconstruída | 3291 | 186476 | 3.47% |
-| Decompilação verificada | 3273 | 183748 | 3.42% |
+| Fonte reconstruída | 3351 | 190428 | 3.54% |
+| Decompilação verificada | 3333 | 187700 | 3.49% |
 
 ## Marcos
 

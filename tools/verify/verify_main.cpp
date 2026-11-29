@@ -538,7 +538,60 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "audio_free_blocks") {
+        if (fixture == "vector_lengths" && i % 4) {
+          const bool segment = e.addr == 0x8219c748;
+          in.r3.u64 = object;
+          in.r4.u64 = data;
+          in.r5.u64 = data + 32;
+          for (unsigned lane = 0; lane < 4; ++lane) {
+            const float a = i % 4 == 1 ? 0.f : float(int(rng()%2048) - 1024)/16.f;
+            const float b = i % 4 == 2 ? a : a + float(lane + 1);
+            uint32_t bits;
+            std::memcpy(&bits, &a, 4);
+            put((segment ? data : object) + lane * 4, bits);
+            std::memcpy(&bits, &b, 4);
+            put(data + 32 + lane * 4, bits);
+          }
+        } else if (fixture == "optional_source") {
+          if (i % 3 == 0) in.r4.u64 = 0;
+        } else if (fixture == "key_chain") {
+          in.r3.u64 = object;
+          const unsigned head = spec.at("head").lo, next = spec.at("next").lo;
+          const unsigned count = unsigned(i % 10);
+          const unsigned match = count && i % 3 ? rng() % count : count;
+          put(object + head, count ? data : 0);
+          for (unsigned n = 0; n < count; ++n) {
+            put(data + n * 80, n == match ? in.r4.u32 : ~in.r4.u32);
+            put(data + n * 80 + next, n + 1 == count ? 0 : data + (n + 1) * 80);
+          }
+        } else if (fixture == "span_queue") {
+          const unsigned side = rng() % 2, count = i % 6;
+          const uint32_t packet = data + 512, output = data + 544;
+          in.r3.u64 = object;
+          in.r4.u64 = side;
+          in.r5.u64 = e.addr == 0x8250ac10 ? uint32_t(i % 49) : packet;
+          in.r6.u64 = output;
+          put(object + 8, 0);
+          put(object + 12, (i / 3) % 2);
+          put(object + 16 + side * 4, count ? data : 0);
+          put(object + 36, i % 7 ? data + 256 : 0);
+          put(data + 256, data + 272);
+          for (unsigned n = 0; n < count; ++n) {
+            put(data + n * 16, n + 1 < count ? data + (n + 1)*16 : 0);
+            put(data + n * 16 + 8, 1024 + n * 32);
+            put(data + n * 16 + 12, 32);
+          }
+          const uint32_t size = i % 8 ? 16 : 0;
+          const uint32_t adjacent = e.addr == 0x8250ade8 ? 1024 - size : 1024 + count * 32;
+          put(packet, i % 11 == 0 ? 0 : i % 2 ? adjacent : 4096);
+          put(packet + 4, size);
+        } else if (fixture == "matrix_rows") {
+          // Align the two matrix fields to the same row or to adjacent rows.
+          const int32_t offset = int32_t(spec.at("offset").lo);
+          if (i % 4) in.r4.u64 = in.r3.u32 + offset + ((i % 4) - 2) * 16;
+        } else if (fixture == "packet_callback") {
+          put(in.r3.u32 + 60, i % 2 ? kFakeFn + 4*(rng() % kFakeCount) : 0);
+        } else if (fixture == "audio_free_blocks") {
           in.r3.u64 = object;
           constexpr uint32_t alignments[] = {0, 8, 16, 32, 24, 257, 65535};
           in.r5.u64 = alignments[i % 7];
@@ -636,14 +689,14 @@ int main(int argc, char** argv) {
         if (i % 4 == 2) in.r3.u64 = in.r5.u32 + 16;
         if (i % 4 == 3) in.r4.u64 = in.r5.u32;
       }
-      if (spec.count("fixture") && spec["fixture"].kind == "rotation_keys") {
+      if (spec.count("fixture") && (spec["fixture"].kind == "rotation_keys" || spec["fixture"].kind == "translation_keys")) {
         const uint32_t clip=0x5000, table=0x5400, track=0x6000;
         auto put32=[&](uint32_t off,uint32_t v){v=__builtin_bswap32(v);std::memcpy(s.data()+off,&v,4);};
         auto put16=[&](uint32_t off,uint16_t v){v=__builtin_bswap16(v);std::memcpy(s.data()+off,&v,2);};
         const unsigned chan=rng()%8, n=2+rng()%32;
         in.r3.u64=kScratch+clip; in.r4.u64=kScratch+0x8000+rng()%16;
         in.r5.u64=chan; in.r7.u64=i%2?rng()%n:0xffff;
-        put32(clip+148,table-clip); put32(table+4*chan,i%17 ? track-table : 0);
+        put32(clip+(e.addr == 0x8218d508 ? 152 : 148),table-clip); put32(table+4*chan,i%17 ? track-table : 0);
         put16(track,n);
         unsigned time=0;
         for(unsigned j=0;j<n;++j) {
@@ -651,6 +704,15 @@ int main(int argc, char** argv) {
           if(j+1<n) time+=i%9 ? 1+rng()%15 : rng()%2;
         }
         put16(clip+4,time+1);
+        if (e.addr == 0x8218d508) {
+          const unsigned values = track + ((n + 2) / 2) * 4;
+          for (unsigned j = 0; j < (n + 1) * 3; ++j) {
+            float v = float(int(rng() % 4001) - 2000) / 16;
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            put32(values + 4*j, bits);
+          }
+        }
         in.f1.f64=i%7 ? double(rng()%(64*(time+1)))/64. : time;
         if (e.addr==0x8218d120) {
           in.r5.u64=kScratch+track; in.r6.u64=in.r7.u64;

@@ -102,3 +102,19 @@ NIER_DECOMP(sub_824FBBE8) {
     ctx.r3.u64 = ldf(base, ctx.r3.u32 + 28) != ldf(base, 0x820454E0u);
 }
 NIER_VERIFY_SPEC(sub_824FBBE8, 0x824FBBE8, "r3=ptr");
+
+NIER_DECOMP(sub_82500490) {
+    const uint32_t object = ctx.r3.u32, packet = ctx.r4.u32;
+    GuestFrame frame(ctx, base, 112);
+    const uint32_t callback = ld32(base, object + 60);
+    if (callback) {
+        ctx.r3.u64 = ld32(base, object + 64);
+        ctx.r4.u64 = ld32(base, packet + 64);
+        ctx.r5.u64 = ld32(base, packet + 72);
+        call_indirect(ctx, base, callback);
+    }
+    ctx.r3.u64 = ld32(base, object + 104);
+    ctx.r4.u64 = ld32(base, packet + 72);
+    call_virtual(ctx, base, ctx.r3.u32, 1);
+}
+NIER_VERIFY_SPEC(sub_82500490, 0x82500490, "r3=ptr r4=ptr @r3.104=obj fixture=packet_callback");
