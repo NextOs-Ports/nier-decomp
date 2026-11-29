@@ -2,7 +2,7 @@
 
 ## Rodadas de 100 funções em 29/11/2026
 
-O Aquário 132 está com o lote 14 instalado, totalizando 600 funções nos lotes da série. [Medições e identificação dos executáveis](../evidence/cpp-lotes-11-15-20261129.md)
+O Aquário 132 está com o lote 15 instalado, totalizando 700 funções nos lotes da série. [Medições e identificação dos executáveis](../evidence/cpp-lotes-11-15-20261129.md)
 
 ## Lotes 6 a 10 em 29/11/2026
 

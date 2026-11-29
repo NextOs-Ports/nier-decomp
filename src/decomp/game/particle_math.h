@@ -110,4 +110,19 @@ inline bool zero_xyz(PPCContext& ctx, Vector value) {
     const Vector v = zero_w(value);
     return simde_mm_cvtss_f32(simde_mm_dp_ps(v, v, 0xEF)) == 0.0f;
 }
+inline void composeRows(PPCContext& ctx,uint8_t* base,uint32_t destination,uint32_t parent,uint32_t local) {
+    ctx.fpscr.enableFlushMode();
+    const Vector a0 = load(base,parent), a1 = load(base,parent+16);
+    const Vector a2 = load(base,parent+32), a3 = load(base,parent+48);
+    Vector product[4];
+    for (unsigned row = 0; row < 4; ++row) {
+        const Vector b = load(base,local+16*row);
+        const Vector x = simde_mm_shuffle_ps(b,b,0xff), y = simde_mm_shuffle_ps(b,b,0xaa);
+        const Vector z = simde_mm_shuffle_ps(b,b,0x55), w = simde_mm_shuffle_ps(b,b,0x00);
+        const Vector even = ordered_add(ordered_mul(a2,z), ordered_mul(a0,x));
+        const Vector odd = ordered_add(ordered_mul(a3,w), ordered_mul(a1,y));
+        product[row] = ordered_add(even,odd);
+    }
+    for (unsigned row = 0; row < 4; ++row) store(base,destination + row*16,product[row]);
+}
 } // namespace nier::particle

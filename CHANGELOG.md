@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- Lote 15: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O lote reconstrói atualização de poses, chaves de escala, hierarquias de ossos e testes de esfera e caixa contra os seis planos da câmera. No renderizador, o caminho normal evita cópias redundantes de descritores de vértices, varreduras de unidades de textura ociosas e leituras de relógio por desenho usadas só pelo perfil detalhado.
+
 - Lote 14: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O decodificador de streaming passou para C++ com reservas e devoluções dos canais, leitura dos cabeçalhos ADX, fim de pacote e esgotamento de espaço. A seleção dos filtros CTX1 agora alcança o caminho de mipmaps originais. O log da Mali confirmou RG8 e nove níveis de detalhe do jogo em uma textura de 512×512.
 
 - Lote 13: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O lote acelera buscas hierárquicas em mapas de ocupação e a transformação dos vértices de colisão. O Vulkan também passa a ler os níveis originais dos mapas de relevo CTX1 compatíveis. A variante compacta usa dois bytes por texel em dispositivos com suporte ao formato; no PC, um replay de controle foi idêntico por pixel com RG8 e RGBA8.

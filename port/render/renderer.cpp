@@ -2474,7 +2474,15 @@ void RunClose(const Frame& f) {
 }
 void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   const uint8_t* state = f.blob.data() + c.state;
-  auto t0 = Clock::now();
+  const bool profile = GlProfile();
+  auto previous = profile ? Clock::now() : Clock::time_point{};
+  auto recordPhase = [&](double& total) {
+    if (profile) {
+      const auto now = Clock::now();
+      total += Ms(previous, now);
+      previous = now;
+    }
+  };
   for (auto& r : g_drawRemap) r.reset();  // só UploadVertexTextures liga um remapeamento para ESTE desenho
   for (auto& u : g_transientUsed) u = false;  // idem para os streams deformados na CPU
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
@@ -2483,8 +2491,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
-  auto t1 = Clock::now();
-  g_pTarget += Ms(t0, t1);
+  recordPhase(g_pTarget);
   ApplyFixedState(state, rd.scale);
   if (g_halfRoute) {  // over -> cor pré-multiplicada + transmitância no alfa (composição: dst*a + cor)
     glEnable(GL_BLEND);
@@ -2603,8 +2610,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
     const float sc = g_compLutScale * float(kCompLutN - 1) / float(kCompLutN), off = 0.5f / float(kCompLutN);
     if (p->lutLast[0] != sc || p->lutLast[1] != off) { p->lutLast[0] = sc; p->lutLast[1] = off; glUniform2f(p->lutLoc, sc, off); }
   }
-  auto t2 = Clock::now();
-  g_pState += Ms(t1, t2);
+  recordPhase(g_pState);
   size_t indexOffset = 0;
   bool clustered = !ReferenceBuffers() && !g_bufferAuditReference && g_abMode != 6 && g_abMode != 7 && g_abMode != 9 && TryClusterDraw(c, *p, state);
   if (clustered) {
@@ -2659,8 +2665,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_indexBuffer);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(c.indexCount * 2), c.indexData ? c.indexData->raw.data() : f.blob.data() + c.indices, GL_STREAM_DRAW);
   }
-  auto t3 = Clock::now();
-  g_pBuffers += Ms(t2, t3);
+  recordPhase(g_pBuffers);
   g_indicesDrawn += c.indexCount;
   if (DiagOsso() && c.vs->textureMask) {  // diagnóstico: desenhos com ossos (VTF), caminho e 1º vértice
     static std::set<std::pair<uint64_t, uint32_t>> seenSkin;
@@ -2699,7 +2704,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (!clustered && !(g_abMode == 6 && g_drawClassCurrent == 0))
     glDrawElements(c.mode, abCount, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(indexOffset));
   if (abScissor) glDisable(GL_SCISSOR_TEST);
-  g_pDraw += Ms(t3, Clock::now());
+  recordPhase(g_pDraw);
 }
 
 uint64_t TargetKeyOf(const uint8_t* state) {
@@ -3435,11 +3440,11 @@ uint32_t ReplayFrameCore(Frame& work) {
     c.omitGroundMist = NoVillageFog() && IsVillageGroundMist(work, c);
     if (c.omitGroundMist) continue;
     const uint8_t* st = work.blob.data() + c.state;
-    for (int t = 0; t < 32; ++t)
-      if (c.ps->textureMask & (1u << t)) {
-        auto tf = xenos::DecodeFetch(Field(st, kFetchConstants + 24 * t));
-        g_frameSampled.insert(TexKey(tf));
-      }
+    for (uint32_t mask = c.ps->textureMask; mask; mask &= mask - 1) {
+      const unsigned slot = std::countr_zero(mask);
+      const auto tf = xenos::DecodeFetch(Field(st, kFetchConstants + 24 * slot));
+      g_frameSampled.insert(TexKey(tf));
+    }
   }
   PrepareFrameStreams(work);
   PlanDirectPasses(work);
@@ -3748,8 +3753,13 @@ bool SnapshotInputs(Cmd& c, const uint8_t* state, int64_t first, uint32_t count,
   c.vertexCount = count;
   // Cópia local das fetch constants de vértice: `state` pode apontar para dentro de g_building.blob, que é
   // realocado pelos Append abaixo (ponteiro pendurado -> SIGSEGV em laço no tratador do runtime, 07/11).
-  uint8_t vfetch[96 * 8];
-  std::memcpy(vfetch, Field(state, kFetchConstants), sizeof vfetch);
+  uint8_t frozenFetch[96 * 8];
+  const uint8_t* vfetch = Field(state, kFetchConstants);
+  const bool cachedInputs = !ReferenceBuffers() && !c.up;
+  if (!cachedInputs) {
+    std::memcpy(frozenFetch, vfetch, sizeof frozenFetch);
+    vfetch = frozenFetch;
+  }
   for (uint32_t i = 0; i < c.inputCount; ++i) {
     VertexInput in = c.vs->inputs[i];
     const uint8_t* base;
@@ -3778,7 +3788,7 @@ bool SnapshotInputs(Cmd& c, const uint8_t* state, int64_t first, uint32_t count,
       if (!base) { RecordSkip("stream de vértice sem memória"); return false; }
       base += size_t(first) * in.stride * 4;
     }
-    if (!ReferenceBuffers() && !c.up) {
+    if (cachedInputs) {
       c.vertexData[i] = g_bufferSnapshots.Vertex(in, base, endian, count, g_vertexHalf.load(), g_bufferRecordingFrame);
       if (!c.vertexData[i]) { ReportVertexFetch(in); RecordSkip("formato de vfetch não suportado"); return false; }
       g_building.bufferBytes += c.vertexData[i]->raw.size() + c.vertexData[i]->bytes.size();
@@ -3804,7 +3814,7 @@ bool TraceThisFrame() {
   return f >= 0 && g_presented.load() == uint64_t(f);
 }
 void TraceDraw(const Cmd& c, const uint8_t* state, uint32_t primitive, uint32_t count, bool indexed) {
-  if (!TraceThisFrame() && g_traced.fetch_add(1) >= TraceBudget()) return;
+  if (!TraceThisFrame() && (TraceBudget() <= 0 || g_traced.fetch_add(1) >= TraceBudget())) return;
   float vp[6]; for (int i = 0; i < 6; ++i) vp[i] = BEF(Field(state, kViewport + 4 * i));
   std::fprintf(stderr, "[nier-trace] draw prim %u n %u idx %d vs %016llX ps %016llX surf %08X color %08X vport %.1f %.1f %.1f %.1f %.3f %.3f blend %08X depth %08X mode %08X vte %08X cc %08X mask %08X\n",
                primitive, count, int(indexed), (unsigned long long)c.vs->key, (unsigned long long)c.ps->key,

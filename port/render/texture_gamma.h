@@ -1,15 +1,24 @@
 #pragma once
 #include "xenos_texture.h"
 #include <string>
+#include <bit>
 namespace nier::render {
 // Signs belong to source components, before fetch swizzle. Constants 0/1 do
 // not inherit a sign. Pack four output flags per used fragment sampler.
 inline uint64_t TextureGammaChannels(const uint8_t* fetch, uint32_t slots) {
-  uint64_t key=0;unsigned unit=0;
-  for(unsigned slot=0;slot<32&&unit<16;++slot)if(slots&(1u<<slot)) {
-    const auto* f=fetch+24*slot;auto t=xenos::DecodeFetch(f);uint32_t signs=(xenos::BE32(f)>>2)&255;
-    for(unsigned c=0;c<4;++c){unsigned sel=(t.swizzle>>(3*c))&7;if(sel<4&&((signs>>(2*sel))&3)==3)key|=1ull<<(unit*4+c);}
-    ++unit;
+  uint64_t key = 0;
+  for (unsigned unit = 0; slots && unit < 16; ++unit, slots &= slots - 1) {
+    const uint8_t* f = fetch + 24 * std::countr_zero(slots);
+    const uint32_t signs = (xenos::BE32(f) >> 2) & 255;
+    const uint32_t gamma = signs & (signs >> 1) & 0x55;
+    if (!gamma) continue;
+    const uint32_t swizzle = (xenos::BE32(f + 12) >> 1) & 0xfff;
+    unsigned channels = 0;
+    for (unsigned c = 0; c < 4; ++c) {
+      const unsigned src = (swizzle >> (3*c)) & 7;
+      channels |= ((gamma >> (2*src)) & 1) << c;
+    }
+    key |= uint64_t(channels) << (4*unit);
   }
   return key;
 }

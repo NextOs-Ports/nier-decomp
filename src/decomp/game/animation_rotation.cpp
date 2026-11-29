@@ -110,9 +110,13 @@ NIER_DECOMP(sub_8218D330) {
 NIER_VERIFY_SPEC(sub_8218D330, 0x8218D330, "fixture=rotation_keys nan=payload");
 
 // Translation keys store XYZ triples immediately after the padded time table.
-NIER_DECOMP(sub_8218D508) {
+static void sampleVectorTrack(PPCContext& ctx,uint8_t* base,unsigned tableOffset) {
     const uint32_t clip = ctx.r3.u32, destination = ctx.r4.u32;
-    const uint32_t table = clip + ld32(base, clip + 152);
+    const uint32_t offsetTable = ld32(base, clip + tableOffset), table = clip + offsetTable;
+    if (tableOffset == 156 && (!offsetTable || !table)) {
+        ctx.r3.s64 = -1;
+        return;
+    }
     const uint32_t offset = ld32(base, table + ctx.r5.u32 * 4), track = table + offset;
     if (!offset || !track) {
         ctx.r3.s64 = -1;
@@ -140,6 +144,9 @@ NIER_DECOMP(sub_8218D508) {
     }
     ctx.r3.u64 = uint16_t(index);
 }
+NIER_DECOMP(sub_8218D670) { sampleVectorTrack(ctx,base,156); }
+NIER_VERIFY_SPEC(sub_8218D670, 0x8218D670, "fixture=translation_keys nan=payload");
+NIER_DECOMP(sub_8218D508) { sampleVectorTrack(ctx,base,152); }
 NIER_VERIFY_SPEC(sub_8218D508, 0x8218D508, "fixture=translation_keys nan=payload");
 
 // The curve either has 32 uniformly spaced values or interleaved time/value keys.

@@ -65,7 +65,7 @@ int g_callargs = 6;
 bool g_callret_ptr = false;
 bool g_resample_source = false;
 bool g_range_callback = false;
-bool g_factory_fixture = false, g_voice_matrix = false, g_gain_packet = false, g_stream_fixture = false;
+bool g_factory_fixture = false, g_voice_matrix = false, g_gain_packet = false, g_stream_fixture = false, g_bone_fixture = false;
 
 // nan=payload: a reconstrução pode devolver NaN com sinal/carga diferentes (o compilador
 // escolhe qual NaN propaga numa multiplicação); só vale para floats de 32 bits alinhados.
@@ -247,6 +247,10 @@ State run(PPCFunc* fn, const PPCContext& in, const std::vector<uint8_t>& s,
   struct itimerval tv{}; tv.it_value.tv_usec = 100000;   // 100 ms
   setitimer(ITIMER_REAL, &tv, nullptr);
   if (sigsetjmp(g_jmp, 1) == 0) {
+    if (g_bone_fixture) {
+      const uint32_t matrices=__builtin_bswap32(kScratch+0x20000);
+      std::memcpy(g_base+0x84841594,&matrices,4);
+    }
     if (g_factory_fixture) {
       // Provide the allocator service and the current allocation context of a live game.
       uint32_t vt = __builtin_bswap32(kScratch + 0x1000);
@@ -562,7 +566,8 @@ int main(int argc, char** argv) {
     g_callargs = callargs;
     g_callret_ptr = spec.count("callret") && spec["callret"].kind == "ptr";
     g_resample_source = spec.count("fixture") && spec["fixture"].kind == "resample_voice";
-    g_factory_fixture = spec.count("fixture") && spec["fixture"].kind == "priority_factory";
+    g_factory_fixture = spec.count("fixture") && (spec["fixture"].kind == "priority_factory" || spec["fixture"].kind == "replacement_factory");
+    g_bone_fixture=spec.count("fixture") && spec["fixture"].kind == "bone_hierarchy";
     g_voice_matrix = spec.count("fixture") && (spec["fixture"].kind == "voice_matrix" || spec["fixture"].kind == "voice_bus");
     g_stream_fixture = spec.count("fixture") && spec["fixture"].kind == "stream_pump";
     g_gain_packet = spec.count("fixture") && spec["fixture"].kind == "voice_gain";
@@ -609,7 +614,59 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "adx_fields") {
+        if (fixture == "frustum") {
+          in.r3.u64=object; in.r4.u64=data;
+          auto real=[&](uint32_t addr,float value) {
+            uint32_t word; std::memcpy(&word,&value,4); put(addr,word);
+          };
+          for (unsigned plane=0;plane<6;++plane)
+            for (unsigned k=0;k<4;++k)
+              real(object+plane*16+k*4,k==3 ? 2.f : k==plane/2 ? (plane%2 ? 1.f : -1.f) : 0.f);
+          for (unsigned k=0;k<3;++k) {
+            const float center=(int(rng()%65)-32)/8.f;
+            const float width=float(rng()%17)/8.f;
+            real(data+k*4,e.addr==0x82605800 ? center-width : center);
+            real(data+16+k*4,center+width);
+          }
+          real(data+12,i%11 ? float(i%17)/8.f : 0.f);
+        } else if (fixture == "bone_hierarchy") {
+          const uint32_t flags=data,parents=data+64,matrices=kScratch+0x20000;
+          const unsigned count=2+rng()%15;
+          for (unsigned b=0;b<count;++b) {
+            uint16_t parent=__builtin_bswap16(b ? uint16_t((b-1)/2) : uint16_t(65535));
+            std::memcpy(s.data()+parents-kScratch+2*b,&parent,2);
+            s[flags-kScratch+b]=uint8_t((i+b)%3!=0);
+            for (unsigned k=0;k<16;++k) {
+              const float v=(k%5==0?1.f:0.f)+(int(rng()%17)-8)/32.f;
+              uint32_t w; std::memcpy(&w,&v,4); put(matrices+64*b+4*k,w);
+            }
+          }
+          if (e.addr==0x821898f0) {
+            in.r3.u64=i%7?count:0; in.r4.u64=matrices; in.r5.u64=parents; in.r6.u64=flags;
+          } else {
+            in.r3.u64=count-1; in.r4.u64=flags; in.r5.u64=(count-2)/2; in.r6.u64=parents;
+          }
+        } else if (fixture == "pose_tracks") {
+          const uint32_t player=object, skeleton=data, clip=data+2048, keyHints=data+1024;
+          const unsigned bones=1+rng()%8, animated=rng()%10;
+          in.r3.u64=player; in.r4.u64=i%23 ? kScratch+0x34000 : 0;
+          put(player+24,i%17?skeleton:0); put(player+28,i%19?clip:0);
+          put(player+36,i%2?keyHints:0); put(player+4,0x3fc00000);
+          s[player+52-kScratch]=i%3!=0; s[player+53-kScratch]=i%4!=0;
+          put(skeleton+36,bones); put(skeleton+64,128); put(clip+4,(8u<<16)|animated);
+          for (unsigned part=0;part<3;++part) {
+            const uint32_t table=clip+512+1024*part;
+            put(clip+148+4*part,table-clip);
+            for (unsigned b=0;b<bones;++b) {
+              const uint32_t track=table+64+96*b;
+              put(table+4*b,(b+i+part)%4 ? track-table : 0);
+              put(track,2u<<16); put(track+4,3u<<16);
+              for (unsigned j=0;j<8;++j) put(track+8+4*j,0x3f000000+(rng()%0x400000));
+              uint16_t hint=__builtin_bswap16(i%3?0:65535);
+              std::memcpy(s.data()+keyHints-kScratch+6*b+2*part,&hint,2);
+            }
+          }
+        } else if (fixture == "adx_fields") {
           in.r3.u64=object; in.r4.u64=i%9 ? 64 : rng()%20;
           for (unsigned n=5;n<=10;++n) gpr(in,n)->u64=data+32*(n-5);
           uint32_t out=__builtin_bswap32(data+256);
@@ -664,10 +721,11 @@ int main(int argc, char** argv) {
           const uint32_t mesh=object+64, src=data+2048+(i%4), dst=i%4 ? data+4096+i%4 : src+4;
           put(object+16,mesh); put(data+4,i%65);
           put(mesh+156,(i%4)<<16); put(mesh+140,src); put(mesh+24,dst);
-        } else if (fixture == "priority_factory") {
+        } else if (fixture == "priority_factory" || fixture == "replacement_factory") {
           in.r3.u64 = object;
           const uint32_t child = kScratch + 64, queued = kScratch + 128;
           put(object + 20, i % 3 ? child : 0);
+          put(object + 36, i % 3 ? child : 0);
           put(object + 24, i % 5 ? queued : 0);
           put(child + 8, i % 3 == 1 ? INT32_MAX : 0x80000000u);
           put(kScratch + 0x5504, 0x82000000 + uint32_t(rng()%4096));
@@ -969,7 +1027,7 @@ int main(int argc, char** argv) {
         const unsigned chan=rng()%8, n=2+rng()%32;
         in.r3.u64=kScratch+clip; in.r4.u64=kScratch+0x8000+rng()%16;
         in.r5.u64=chan; in.r7.u64=i%2?rng()%n:0xffff;
-        put32(clip+(e.addr == 0x8218d508 ? 152 : 148),table-clip); put32(table+4*chan,i%17 ? track-table : 0);
+        put32(clip+(e.addr == 0x8218d670 ? 156 : e.addr == 0x8218d508 ? 152 : 148),table-clip); put32(table+4*chan,i%17 ? track-table : 0);
         put16(track,n);
         unsigned time=0;
         for(unsigned j=0;j<n;++j) {
@@ -977,7 +1035,7 @@ int main(int argc, char** argv) {
           if(j+1<n) time+=i%9 ? 1+rng()%15 : rng()%2;
         }
         put16(clip+4,time+1);
-        if (e.addr == 0x8218d508) {
+        if (e.addr == 0x8218d508 || e.addr == 0x8218d670) {
           const unsigned values = track + ((n + 2) / 2) * 4;
           for (unsigned j = 0; j < (n + 1) * 3; ++j) {
             float v = float(int(rng() % 4001) - 2000) / 16;
