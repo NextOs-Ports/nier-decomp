@@ -66,3 +66,9 @@ O ELF tem Build ID `ee97e63ed2e273dc1965e17e0a0e942708c3248d`. O link confirmou 
 Antes de combinar os caches, outra passagem com o mesmo executável instalado atingiu 20,15 FPS e teve uma pausa de 400,68 ms. Na passagem final o maior intervalo foi 200,41 ms. O percentil 95 ficou em 67,11 ms na base e 67,68 ms na passagem final. A variação de carregamento e a taxa em outras áreas continuam relevantes para as próximas medições.
 
 No acervo, `antes/print-132.png` é o quadro original da partida. `depois/arcos-no-132.png` mostra as mesmas ruínas por um ângulo diferente. `depois/comparacao-muralha.png` compara o mesmo quadro gravado. `entrega/` contém o pacote e seus hashes. `simbolos/` contém os ELF correspondentes para simbolização. Os tempos de quadro e as gravações ficam em `medicoes/`.
+
+## Ajuste de volume e nova captura na partida do jogador
+
+Na partida aberta no 132, o fluxo de seis canais do processo `nier` passou de 0,00 para +3,00 dB em cada canal. O identificador de restauração passou a ser `sink-input-by-application-id:nier-x360`. Uma conexão de reprodução silenciosa aberta com o mesmo identificador recuperou +3,00 dB durante a partida. Felipe continuou percebendo o som baixo. Com o aparelho de volta ao menu, o ganho do perfil passou a +9,00 dB. Uma segunda conexão de PCM silencioso, com o mesmo mapa de seis canais do jogo, recuperou +9,00 dB nos seis canais. O HDMI e o controle Master estavam em 100%. O lançador instalado fornece esse identificador ao PulseAudio nas próximas aberturas e tem SHA-256 `c25c98c9591ed77b1d782866ebffec8fc5a82e5176b75fdef25a074be74c3ac2`.
+
+A captura física `provas/agua-132-20261128-223523.png` mostra uma faixa azul-acinzentada passando à frente do personagem e sobre o gramado, na altura da caixa de correio. O defeito de sobreposição continua reproduzível com a muralha já visível.

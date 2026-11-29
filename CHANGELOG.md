@@ -2,6 +2,8 @@
 
 ## 2026-11-28
 
+- O volume HDMI do NieR tem um perfil próprio no Aquário. No 132, o perfil guarda +9 dB nos seis canais do jogo.
+
 - O Aquário preserva a muralha distante da vila. O mixer entrega a música com menos cortes e o renderizador reduz as esperas entre quadros. O novo banco de comparação registra FPS e tempos de apresentação na saída HDMI.
 
 - Onze reconstruções aceleram a decodificação, a reamostragem e a filtragem do áudio, o buffer circular, as consultas de colisão e a animação por chaves de rotação. Cada rotina foi comparada 2.000 vezes com a tradução do original.

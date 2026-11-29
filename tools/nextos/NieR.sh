@@ -11,6 +11,8 @@ esac
 export LD_LIBRARY_PATH="$dir:/usr/lib/nextos-vulkan-s4"
 export VK_DRIVER_FILES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json
 export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+# O PulseAudio guarda o volume do NieR separado dos demais ports ReXGlue.
+export PULSE_PROP="${PULSE_PROP:+$PULSE_PROP }module-stream-restore.id=sink-input-by-application-id:nier-x360"
 export NIER_AUDIO_PACKET_US=5000 NIER_AUDIO_MIX_NICE=-10
 export NIER_RING_BACKOFF=1 NIER_PRESENT_MAX_VBLANKS=2
 export NIER_SHADOW=1 NIER_SHADOW_MASK_SCALE=0.75
