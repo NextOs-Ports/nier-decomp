@@ -3763,6 +3763,16 @@ uint32_t ReplayFrameCore(Frame& work) {
   for (size_t oi = 0; oi < g_order.size(); ++oi) {
     size_t i = g_order[oi];
     const Cmd& c = work.cmds[i];
+    if (oi + 2 < g_order.size()) {  // A35 em ordem: pede antes o comando seguinte e o miolo do estado dele
+      const Cmd& n = work.cmds[g_order[oi + 2]];
+      __builtin_prefetch(&n); __builtin_prefetch(reinterpret_cast<const char*>(&n) + 64);
+      const Cmd& m = work.cmds[g_order[oi + 1]];
+      if (m.kind == Kind::Draw) {
+        const uint8_t* st = work.blob.data() + m.state;
+        __builtin_prefetch(Field(st, kSurfaceInfo)); __builtin_prefetch(Field(st, kViewport)); __builtin_prefetch(Field(st, kBlendControl));
+        for (int k = 0; k < 6; ++k) { __builtin_prefetch(Field(st, kVertexConstants + 64 * k)); __builtin_prefetch(Field(st, kPixelConstants + 64 * k)); __builtin_prefetch(Field(st, kFetchConstants + 64 * k)); }
+      }
+    }
     if (c.omitGroundMist) continue;
     if (c.kind == Kind::Resolve && g_abMode == 3) continue;
     if (g_runOpen && c.kind != Kind::Draw) RunClose(work);
@@ -4047,7 +4057,8 @@ void RenderThread() {
     g_queueCv.notify_all();
     // These caches belong to the render thread. The guest can already submit
     // its next command buffer while expired Vulkan resources are retired.
-    TrimBufferObjects(); TrimClusters();
+    // 1 em 32 quadros: conferir a validade de milhares de buffers custava ~1/3 desta thread. Acima do orçamento, na hora.
+    if (g_frames.load() % 32 == 0 || g_bufferObjectBytes > (64u << 20)) { TrimBufferObjects(); TrimClusters(); }
   }
   TrimBufferObjects(true);
   for (auto& slot : g_streamSlots) { glDeleteBuffers(1, &slot.vertex); glDeleteBuffers(1, &slot.index); }

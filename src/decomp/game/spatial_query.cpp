@@ -104,8 +104,10 @@ NIER_DECOMP(sub_825C3C20) {
                     const uint32_t mark = ld32(base, grid + 112) + bucket;
                     if (ld32(base, mark) != stamp) {
                         st32(base, mark, stamp);
-                        for (uint32_t node = ld32(base, ld32(base, grid + 88) + bucket); node;
-                             node = ld32(base, node + 32)) {
+                        // Lista ligada fria: o A35 é em ordem, então o próximo nó é pedido antes do teste deste.
+                        for (uint32_t node = ld32(base, ld32(base, grid + 88) + bucket), next; node; node = next) {
+                            next = ld32(base, node + 32);
+                            __builtin_prefetch(base + next);
                             ++tested;
                             if (segment.intersects(load(base, node & ~15u), load(base, (node + 16) & ~15u))) {
                                 st32(base, result + ld32(base, count) * 4, node);
