@@ -1,0 +1,84 @@
+diff -ru rexglue-source/src/graphics/command_processor.cpp rt-1h/src/src/graphics/command_processor.cpp
+--- rexglue-source/src/graphics/command_processor.cpp	2026-10-02 20:38:03.836345858 -0300
++++ rt-1h/src/src/graphics/command_processor.cpp	2026-11-29 19:41:15.325076262 -0300
+@@ -1037,7 +1037,9 @@
+           // User wants it fast and dangerous.
+           rex::thread::MaybeYield();
+         } else {
+-          rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
++          // NextOS: 700 sondagens/s da espera de registro; 2 ms por sondagem. NIER_CP_WAIT_MS=0 volta ao valor do pacote.
++          static const int minMs = [] { const char* v = std::getenv("NIER_CP_WAIT_MS"); return v ? std::atoi(v) : 2; }();
++          rex::thread::Sleep(std::chrono::milliseconds(std::max<int>(int(wait / 0x100), minMs)));
+         }
+         rex::thread::SyncMemory();
+         ReturnFromWait();
+diff -ru rexglue-source/src/graphics/graphics_system.cpp rt-1h/src/src/graphics/graphics_system.cpp
+--- rexglue-source/src/graphics/graphics_system.cpp	2026-10-02 20:38:03.837076824 -0300
++++ rt-1h/src/src/graphics/graphics_system.cpp	2026-11-29 19:41:15.324089224 -0300
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cstdlib>
+ #include <rex/graphics/graphics_system.h>
+ 
+ #include <algorithm>
+@@ -166,7 +167,12 @@
+             MarkVblank();
+             last_frame_time += interval_ticks;
+           }
+-          rex::thread::Sleep(std::chrono::milliseconds(1));
++          // NextOS: dorme até o próximo vblank (60/s) em vez de sondar a cada 1 ms. NIER_VSYNC_POLL=1 volta à sondagem.
++          static const bool poll = std::getenv("NIER_VSYNC_POLL") != nullptr;
++          const uint64_t since = chrono::Clock::QueryGuestTickCount() - last_frame_time;
++          const uint64_t left = since < interval_ticks ? interval_ticks - since : 0;
++          const uint64_t us = poll ? 1000 : left * 1000000 / guest_tick_frequency;
++          rex::thread::Sleep(std::chrono::microseconds(us < 200 ? 200 : us > 16000 ? 16000 : us));
+         }
+         return 0;
+       }));
+diff -ru rexglue-source/src/kernel/xboxkrnl/xboxkrnl_module.cpp rt-1h/src/src/kernel/xboxkrnl/xboxkrnl_module.cpp
+--- rexglue-source/src/kernel/xboxkrnl/xboxkrnl_module.cpp	2026-10-02 20:38:03.876476552 -0300
++++ rt-1h/src/src/kernel/xboxkrnl/xboxkrnl_module.cpp	2026-11-29 19:41:15.322988953 -0300
+@@ -12,6 +12,7 @@
+ // Disable warnings about unused parameters for kernel functions
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
++#include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <vector>
+@@ -193,7 +194,8 @@
+                                    chrono::Clock::QueryGuestUptimeMillis());
+   memory::store_and_swap<uint32_t>(lpKeTimeStampBundle + 20, 0);
+   timestamp_timer_ = rex::thread::HighResolutionTimer::CreateRepeating(
+-      std::chrono::milliseconds(1), [lpKeTimeStampBundle]() {
++      // NextOS: 1000 acordadas/s só para o contador; o jogo mede tempo pelo mftb. NIER_TICK_MS=1 volta ao original.
++      std::chrono::milliseconds([] { const char* v = std::getenv("NIER_TICK_MS"); int n = v ? std::atoi(v) : 4; return n < 1 ? 1 : n > 16 ? 16 : n; }()), [lpKeTimeStampBundle]() {
+         memory::store_and_swap<uint32_t>(lpKeTimeStampBundle + 16,
+                                          chrono::Clock::QueryGuestUptimeMillis());
+       });
+diff -ru rexglue-source/src/ui/windowed_app_context_sdl.cpp rt-1h/src/src/ui/windowed_app_context_sdl.cpp
+--- rexglue-source/src/ui/windowed_app_context_sdl.cpp	2026-10-02 20:38:03.881517985 -0300
++++ rt-1h/src/src/ui/windowed_app_context_sdl.cpp	2026-11-29 19:41:15.324772369 -0300
+@@ -9,6 +9,7 @@
+  *              See LICENSE file in the project root for full license text.
+  */
+ 
++#include <cstdlib>
+ #include <rex/ui/windowed_app_context_sdl.h>
+ 
+ #include <cstdlib>
+@@ -87,7 +88,11 @@
+ int SDLWindowedAppContext::RunMainMessageLoop() {
+   while (!HasQuitFromUIThread()) {
+     SDL_Event event;
+-    if (!SDL_WaitEvent(&event)) {
++    // NextOS: sem janela o SDL_WaitEvent sonda a cada 1 ms (640 acordadas/s). Aqui a fila é olhada a cada 8 ms.
++    static const int pollMs = [] { const char* v = std::getenv("NIER_SDL_POLL_MS"); return v ? std::atoi(v) : 8; }();
++    if (pollMs > 0) {
++      while (!SDL_PollEvent(&event)) SDL_Delay(Uint32(pollMs));
++    } else if (!SDL_WaitEvent(&event)) {
+       REXLOG_ERROR("SDL_WaitEvent failed: {}", SDL_GetError());
+       return EXIT_FAILURE;
+     }
