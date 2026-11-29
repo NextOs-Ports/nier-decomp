@@ -4,12 +4,19 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 extern "C" void __imp__sub_82596750(PPCContext&, uint8_t*);
 extern "C" void __imp__sub_8257AB30(PPCContext&, uint8_t*);
 extern "C" void __imp__sub_825611A0(PPCContext&, uint8_t*);
+// Papel declarado: quem atualiza o relógio do jogo a cada quadro é a thread de lógica (thread_policy.cpp lê).
+std::atomic<int> nier_logic_tid{0};
 namespace {
 thread_local uint32_t t_clock = 0; // relógio sendo atualizado por esta thread
 
@@ -49,6 +56,9 @@ extern "C" void sub_82596750(PPCContext& ctx, uint8_t* base) {
     static const bool smooth = std::getenv("NIER_DT_SMOOTH") && std::atoi(std::getenv("NIER_DT_SMOOTH"));
     if (object == 0x85F505E0) {
         t_clock = smooth ? object : 0;
+        static thread_local int tid = 0;
+        if (!tid) tid = int(syscall(SYS_gettid));
+        if (nier_logic_tid.load(std::memory_order_relaxed) != tid) nier_logic_tid.store(tid, std::memory_order_relaxed);
     }
 #endif
     __imp__sub_82596750(ctx, base);

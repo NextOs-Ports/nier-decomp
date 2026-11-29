@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 extern std::atomic<int> nier_mixer_tid;  // audio_clock.cpp
+extern std::atomic<int> nier_logic_tid;  // timing_probe.cpp: a thread que atualiza o relógio do jogo
 __attribute__((weak)) std::atomic<int> nier_draw_tids[4];  // renderer.cpp: as threads de desenho, com prioridade própria
 namespace {
 int Setting(const char* n, int d) { const char* v = std::getenv(n); return v && *v ? std::atoi(v) : d; }
@@ -37,10 +38,20 @@ struct Policy {
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
       std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0;
+      // NIER_LOGIC_DECLARED=0 volta à escolha por uso de CPU (demorava de 4 a 8 s e errava de thread na troca de cena).
+      const bool declaredOn = Setting("NIER_LOGIC_DECLARED", 1) != 0; int tick = 0;
       for (;;) {
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        // Com o papel declarado a vigia olha a cada 250 ms (só um load atômico) e faz a varredura completa a cada 2 s.
+        std::this_thread::sleep_for(std::chrono::milliseconds(declaredOn ? 250 : 2000));
         const int mixer = nier_mixer_tid.load(); int top = 0; unsigned long long topCpu = 0, logicCpu = 0;
         auto give = [&](int t, int n) { if ((!given.count(t) || given[t] != n) && !setpriority(PRIO_PROCESS, id_t(t), n)) given[t] = n; };
+        const int declared = declaredOn ? nier_logic_tid.load() : 0;
+        if (game && declared && declared != logic) {
+          if (logic) give(logic, 0);
+          give(declared, game); logic = declared;
+          std::fprintf(stderr, "[nier-prioridade] lógica declarada: thread %d, mixagem: thread %d\n", declared, mixer);
+        }
+        if (declaredOn && (++tick & 7)) continue;
         std::vector<int> all;
         if (DIR* d = opendir("/proc/self/task")) {
           while (dirent* e = readdir(d)) {
@@ -63,7 +74,7 @@ struct Policy {
           closedir(d);
         }
         // A lógica é a mais pesada (> 50 % de um núcleo, 1,5x a atual) por três janelas; quem sai volta ao normal (0).
-        if (game && top && topCpu > 100 && topCpu * 2 > logicCpu * 3) {
+        if (game && !declared && top && topCpu > 100 && topCpu * 2 > logicCpu * 3) {
           wins = top == rival ? wins + 1 : 1; rival = top;
           if (wins >= (logic ? 4 : 2)) {
             if (logic) give(logic, 0);
