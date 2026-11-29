@@ -3,6 +3,10 @@
 
 using namespace nier::guest;
 
+// A política de threads (port/src/thread_policy.cpp, MAESTRO) dá prioridade à lógica quando ela se declara.
+// 825C3C20 só roda na thread de lógica, várias vezes por quadro na gameplay (perfil da vila no PC, 29/11).
+extern "C" __attribute__((weak)) void nier_declare_logic();
+
 namespace {
 using nier::particle::load;
 using nier::particle::Vector;
@@ -64,6 +68,12 @@ Axis makeAxis(float start, float end) {
 // Sweep a segment through the X/Z spatial hash. Four offset grids share the
 // visit stamps. Test the segment against each box before appending its address.
 NIER_DECOMP(sub_825C3C20) {
+    static thread_local bool declared = false;
+    if (!declared) [[unlikely]] {
+        declared = true;
+        if (nier_declare_logic)
+            nier_declare_logic();
+    }
     const uint32_t grid = ctx.r3.u32, ray = ctx.r4.u32 & ~15u, slot = ctx.r5.u32 * 4;
     const uint32_t count = ld32(base, grid + 100) + slot;
     const uint32_t result = ld32(base, ld32(base, grid + 120) + slot);
