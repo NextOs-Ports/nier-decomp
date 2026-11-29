@@ -15,8 +15,17 @@
 extern "C" void __imp__sub_82596750(PPCContext&, uint8_t*);
 extern "C" void __imp__sub_8257AB30(PPCContext&, uint8_t*);
 extern "C" void __imp__sub_825611A0(PPCContext&, uint8_t*);
-// Papel declarado: quem atualiza o relógio do jogo a cada quadro é a thread de lógica (thread_policy.cpp lê).
+// Papel declarado da thread de lógica (thread_policy.cpp lê). ATENÇÃO: quem atualiza o relógio 85F505E0 NÃO é a
+// thread pesada (provado no PC em 29/11: a declarada tinha 156 ticks e a pesada 7361). O gancho certo chama
+// nier_declare_logic() uma vez por quadro; enquanto ninguém chamar, a política segue pela escolha por uso de CPU.
 std::atomic<int> nier_logic_tid{0};
+extern "C" void nier_declare_logic() {
+#if defined(__linux__)
+    static thread_local int tid = 0;
+    if (!tid) tid = int(syscall(SYS_gettid));
+    if (nier_logic_tid.load(std::memory_order_relaxed) != tid) nier_logic_tid.store(tid, std::memory_order_relaxed);
+#endif
+}
 namespace {
 thread_local uint32_t t_clock = 0; // relógio sendo atualizado por esta thread
 
@@ -56,9 +65,6 @@ extern "C" void sub_82596750(PPCContext& ctx, uint8_t* base) {
     static const bool smooth = std::getenv("NIER_DT_SMOOTH") && std::atoi(std::getenv("NIER_DT_SMOOTH"));
     if (object == 0x85F505E0) {
         t_clock = smooth ? object : 0;
-        static thread_local int tid = 0;
-        if (!tid) tid = int(syscall(SYS_gettid));
-        if (nier_logic_tid.load(std::memory_order_relaxed) != tid) nier_logic_tid.store(tid, std::memory_order_relaxed);
     }
 #endif
     __imp__sub_82596750(ctx, base);
