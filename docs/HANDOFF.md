@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Missão de 1 hora em 29/11/2026, 19:38–20:42 (branch equipe/1h-maestro)
+
+Instalado no 132: `nier` eaff63d4 + runtime/plugin sem polling + som NEON + PGO vila1h. Pelo menu, mesmas condições: 25,3/25,5/19,5 → 27,1/27,8/23,4 e 0 cortes de som. FIFO e CRI de 8 ms chegam a 29, mas cortam o som: desligados no lançador (o padrão do runtime é CRI 8/tick 4; só o lançador põe 0/1). [Números e próximos passos](../evidence/equipe1h-20261129.md)
+
 ## Missão 300 interrompida em 29/11/2026 ~19h (PC reiniciado pelo dono)
 
 Instalado no 132: `nier` `70df7849` (equipe dos 30 FPS; o anterior está em `rollback-e30-9475fb43`). A missão 300

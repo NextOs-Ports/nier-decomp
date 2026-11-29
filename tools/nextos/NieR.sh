@@ -23,9 +23,9 @@ unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_
 export SDL_VIDEO_DRIVER=offscreen
 # FPS (29/11): sem montar os pacotes de GPU originais; leves e urgentes (áudio, Main) na frente, depois a lógica e o desenho.
 export NIER_BYPASS_PM4=1 NIER_GAME_NICE=-10 NIER_DRAW_NICE=-6 NIER_LIGHT_NICE=-16 NIER_AUDIO_MIX_NICE=-12 NIER_RENDER_AHEAD=1 NXGL_BUFFERS=4
-# Lógica e mixagem em tempo real (29/11): a lógica esperava vaga ~4,5 ms por quadro, parte com núcleo ocioso. O desenho fica fora: em
-# tempo real ele deixava o backend da Mali sem CPU (1 tranco de 1,4 s medido).
-export NIER_FIFO="${NIER_FIFO:-3}"
+# Som (29/11, medido pelo menu): estes três subiram o FPS e cortaram o som, ficam no valor que dá 0 cortes em 22 s.
+# NIER_FIFO=3 e NIER_CRI_MS=8 (padrão do runtime) deram de 105 a 266 blocos mudos. Religar só com prova de som.
+export NIER_FIFO="${NIER_FIFO:-0}" NIER_CRI_MS="${NIER_CRI_MS:-0}" NIER_TICK_MS="${NIER_TICK_MS:-1}"
 # Movimento: passo de tempo suave (a soma continua o tempo real) e sombra em todo quadro (a máscara é de tela: alternada, tremia no personagem).
 export NIER_DT_SMOOTH=1 NIER_SHADOW_RATE=1
 # Som: estéreo em float com o dobro do volume e limitador (audio_gain.c), só no processo do jogo.
