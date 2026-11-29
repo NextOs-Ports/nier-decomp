@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Movimento e som em 29/11/2026
+
+O lançador liga `NIER_DT_SMOOTH=1` (passo do jogo suavizado em `port/src/timing_probe.cpp`, soma igual ao tempo real), `NIER_SHADOW_RATE=1` (sombra em todo quadro) e carrega `libnier-audio.so` por `LD_PRELOAD` com `NIER_AUDIO_GAIN=2` (`tools/nextos/audio_gain.c`: estéreo em float, dobro do volume, limitador). A biblioteca é compilada à parte com o GCC do toolchain do NextOS (`-O3 -mcpu=cortex-a35 -shared -fPIC`) e fica ao lado do executável; sem ela o jogo abre com o volume antigo. A política de threads escolhe a lógica pela thread de jogo mais pesada e estável; mixagem e desenho se declaram e ficam fora da disputa. Falta medir som e movimento fora da vila: na partida do dono, com a versão anterior, havia de 34 a 51 buracos de som em 25 s numa área a 19 quadros/s. [Medições](../evidence/movimento-som-20261129.md)
+
 ## FPS da vila em 29/11/2026
 
 Registradores do guest em variáveis locais, PGO e cortes no renderizador levaram a caminhada na vila de 17,6 para cerca de 25 FPS pelo menu. O giro de câmera está perto de 20. A geração exige `tools/recomp/funclet_r12.py` depois do ReXGlue, e o CMake já chama. Na build, use `-DNIER_PGO=use` e `-DNIER_PGO_PROFILE` com um nome novo a cada perfil, porque trocar o perfil sob o mesmo nome mistura objetos e quebra a ligação. Os próximos alvos medidos são a geometria da cena na Mali, a colisão `825C3C20` e o reverb do áudio. [Medições e conferência](../evidence/fps-registradores-20261129.md)
