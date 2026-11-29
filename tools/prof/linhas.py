@@ -26,4 +26,4 @@ for a,blk in zip(addrs,out):
     p=blk.split('\n')
     if len(p)>=2 and want in p[0]: lines[p[1].rsplit('/',1)[-1]]+=cnt[a];tot+=cnt[a]
 print(f'{want}: {tot} amostras')
-for k,c in lines.most_common(25): print(f'  {c:4d} {100*c/max(tot,1):4.1f}% {k}')
+for k,c in lines.most_common(int(__import__("os").environ.get("TOP","25"))): print(f'  {c:4d} {100*c/max(tot,1):4.1f}% {k}')
