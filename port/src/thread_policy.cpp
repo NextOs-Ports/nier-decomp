@@ -43,7 +43,7 @@ struct Policy {
       std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0;
       // NIER_LOGIC_DECLARED=0 volta à escolha por uso de CPU (demorava de 4 a 8 s e errava de thread na troca de cena).
       const bool declaredOn = Setting("NIER_LOGIC_DECLARED", 1) != 0; int tick = 0;
-      const int fifo = Setting("NIER_FIFO", 0); std::map<int, int> rtGiven;
+      const int fifo = Setting("NIER_FIFO", 0); std::map<int, int> rtGiven; int rtLogic = 0;
       for (;;) {
         // Com o papel declarado a vigia olha a cada 250 ms (só um load atômico) e faz a varredura completa a cada 2 s.
         std::this_thread::sleep_for(std::chrono::milliseconds(declaredOn ? 250 : 2000));
@@ -64,7 +64,9 @@ struct Policy {
             if (!sched_setscheduler(t, SCHED_FIFO | SCHED_RESET_ON_FORK, &sp)) std::fprintf(stderr, "[nier-prioridade] FIFO %d: thread %d\n", prio, t);
             rtGiven[t] = prio;
           };
-          if (fifo & 1) rt(declared, 2);
+          // Trocou de thread de lógica: a antiga volta ao escalonador normal (senão acumula tempo real).
+          if (fifo & 1 && rtLogic && rtLogic != declared) { sched_param sp{}; sched_setscheduler(rtLogic, SCHED_OTHER, &sp); rtGiven.erase(rtLogic); }
+          if (fifo & 1) rt(rtLogic = declared, 2);
           if (fifo & 2) rt(mixer, 3);
           if (fifo & 4) for (auto& d : nier_draw_tids) rt(d.load(), 1);
         }
