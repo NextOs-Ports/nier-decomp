@@ -2359,7 +2359,7 @@ void nxglLinkProgram(GLuint program) {
     }
   }
   if (const char* dd = std::getenv("NXGL_DUMP_DIR")) {  // fontes convertidas, por programa (diagnóstico)
-    char n[96];
+    char n[512];
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.vert", dd, program, (unsigned long long)Fnv(cv.source.data(), cv.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.frag", dd, program, (unsigned long long)Fnv(cf.source.data(), cf.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.raw.frag", dd, program, (unsigned long long)Fnv(fsIt->second.src.data(), fsIt->second.src.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(fsIt->second.src.c_str(), f); std::fclose(f); }
@@ -2399,7 +2399,7 @@ void nxglLinkProgram(GLuint program) {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = s1.size() * 4; ci.pCode = s1.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modPre));
         ci.codeSize = s2.size() * 4; ci.pCode = s2.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modNoKill));
-        if (const char* dd = std::getenv("NXGL_DUMP_DIR")) { char n[96]; std::snprintf(n, sizeof n, "%s/p%u_pre.txt", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(pre.c_str(), f); std::fclose(f); } }
+        if (const char* dd = std::getenv("NXGL_DUMP_DIR")) { char n[512]; std::snprintf(n, sizeof n, "%s/p%u_pre.txt", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(pre.c_str(), f); std::fclose(f); } }
       } else std::fprintf(stderr, "[nxgl] pré-passe: variante não compilou (programa %u): %s\n", program, l2.c_str());
     }
   }
