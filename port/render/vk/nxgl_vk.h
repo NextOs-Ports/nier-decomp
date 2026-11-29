@@ -121,6 +121,8 @@ struct Stats {
   double gpuWaitMs = 0;  // espera de cerca (quadro em voo / readback)
 };
 Stats TakeStats();
+double PipelineCreateMs();
+uint64_t QueueSubmits();
 const char* DeviceName();
 void PresentSize(int& w, int& h);
 // Aquário: mostra esta textura (alvo interno, de cima para baixo) direto no buffer de tela com uma cópia, sem o passe de

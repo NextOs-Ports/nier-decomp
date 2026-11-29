@@ -29,6 +29,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Visibilidade da vila e profundidade da margem no Aquário | done | [registro](../../evidence/agua-neblina-vila-20261128.md) |
 | Materiais de corpo inteiro e espada na vila do Aquário | done | [registro](../../evidence/personagem-inteiro-20261129.md) |
 | Preparação de pipelines e giro da câmera medido no HDMI | done | [registro](../../evidence/giro-camera-20261129.md) |
+| Decodificação em blocos e análise de vértices medidas no PC | done | [registro](../../evidence/giro-pixel-1h-20261129.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

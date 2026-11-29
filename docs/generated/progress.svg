@@ -64,8 +64,11 @@
 <circle cx="44" cy="979" r="6" fill="#34d399"/>
 <text x="64" y="985" class="small" >Preparação de pipelines e giro da câmera medido no HDMI</text>
 <text x="920" y="985" class="small muted" text-anchor="end">Concluído</text>
-<circle cx="44" cy="1014" r="6" fill="#475569"/>
-<text x="64" y="1020" class="small" >FPS e velocidade medidos no aparelho</text>
-<text x="920" y="1020" class="small muted" text-anchor="end">Pendente</text>
+<circle cx="44" cy="1014" r="6" fill="#34d399"/>
+<text x="64" y="1020" class="small" >Decodificação em blocos e análise de vértices medidas no PC</text>
+<text x="920" y="1020" class="small muted" text-anchor="end">Concluído</text>
+<circle cx="44" cy="1049" r="6" fill="#475569"/>
+<text x="64" y="1055" class="small" >FPS e velocidade medidos no aparelho</text>
+<text x="920" y="1055" class="small muted" text-anchor="end">Pendente</text>
 <text x="36" y="830" class="small muted" >Cobertura de código e marcos não equivalem a porcentagem da campanha.</text>
 </svg>
