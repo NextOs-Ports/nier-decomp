@@ -58,6 +58,33 @@ diff -ru rexglue-source/src/kernel/xboxkrnl/xboxkrnl_module.cpp rt-1h/src/src/ke
          memory::store_and_swap<uint32_t>(lpKeTimeStampBundle + 16,
                                           chrono::Clock::QueryGuestUptimeMillis());
        });
+diff -ru rexglue-source/src/system/xthread.cpp rt-1h/src/src/system/xthread.cpp
+--- rexglue-source/src/system/xthread.cpp	2026-11-07 10:23:19.987726791 -0300
++++ rt-1h/src/src/system/xthread.cpp	2026-11-29 19:48:50.690212090 -0300
+@@ -9,6 +9,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cstdio>
++#include <cstdlib>
++#include <unistd.h>
+ #include <algorithm>
+ #include <atomic>
+ #include <cstring>
+@@ -1015,6 +1018,13 @@
+     timeout_ms = 0;
+   }
+   timeout_ms = chrono::Clock::ScaleGuestDurationMillis(timeout_ms);
++  // NextOS: o relógio de 4 ms do CRI acorda 6 threads de arquivo a cada volta (1600 trocas/s). NIER_CRI_MS=0 volta ao original.
++  {
++    static const int cri = [] { const char* v = std::getenv("NIER_CRI_MS"); return v ? std::atoi(v) : 8; }();
++    static const bool trace = std::getenv("NIER_DELAY_LOG") != nullptr;
++    if (trace) { thread_local uint32_t n = 0; if (n++ % 500 < 3) std::fprintf(stderr, "[nier-delay] tid %d ms %u alertable %u n %u\n", int(::gettid()), timeout_ms, alertable, n); }
++    if (cri && timeout_ms >= 3 && timeout_ms <= 5) timeout_ms = uint32_t(cri);
++  }
+   CheckTitleTermination();
+   if (alertable) {
+     auto result = rex::thread::AlertableSleep(std::chrono::milliseconds(timeout_ms));
 diff -ru rexglue-source/src/ui/windowed_app_context_sdl.cpp rt-1h/src/src/ui/windowed_app_context_sdl.cpp
 --- rexglue-source/src/ui/windowed_app_context_sdl.cpp	2026-10-02 20:38:03.881517985 -0300
 +++ rt-1h/src/src/ui/windowed_app_context_sdl.cpp	2026-11-29 19:41:15.324772369 -0300

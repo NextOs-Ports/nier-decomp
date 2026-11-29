@@ -4,7 +4,7 @@
 # abaixo. No fim o script CONFERE o binário e falha se faltar algo (PGO, ThinLTO, função aprovada fora do binário).
 #
 # Uso (da raiz do repositório):  tools/nextos/build-nier.sh [pasta_de_build=arm-pgo]
-#   PERFIL=<arquivo .profdata>   troca o perfil de PGO (padrão: vila-v3; perfil novo = nome novo de arquivo)
+#   PERFIL=<arquivo .profdata>   troca o perfil de PGO (padrão: vila1h; perfil novo = nome novo de arquivo)
 #   SEM_PGO=1                    build instrumentada/sem PGO só para coletar perfil (o script avisa em voz alta)
 #   GERA_PGO=1                   build instrumentada (perfil com NIER_PGO_DUMP_S e LLVM_PROFILE_FILE)
 #   RODADAS="a.json;b.json"      rodadas do nierverify a somar (padrão: todas as evidence/verify/r300-*.json)
@@ -17,7 +17,7 @@ SR=$TC/aarch64-libreelec-linux-gnu/sysroot
 SDK=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/x1/sdk-arm64
 SDKSRC=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/x1/rt-1h/src  # fonte do runtime com os patches de tools/recomp/sdk (rebuild: tools/recomp/build_runtime_1h.sh)
 HOSTSDK="/mnt/ARQUIVOS/TRABALHO CLAUDE CODE/03-PORTS-E-RECEITAS/projetos/RAYMAN-ORIGINS-NEXTOS-GL-20261002/work-state/sdk/linux-amd64"
-PERFIL=${PERFIL:-/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/pgo/vila-v3.profdata}
+PERFIL=${PERFIL:-/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-build/pgo/vila1h.profdata}
 DATA=/mnt/ARQUIVOS/HOME-FELIPE/ports_compile/nier-data
 # ORDEM=<lista>  ordem das funções na ligação (padrão: tools/nextos/nier-order.txt); ORDEM= (vazio) desliga
 ORDEM=${ORDEM-$PWD/tools/nextos/nier-order.txt}
