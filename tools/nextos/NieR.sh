@@ -16,7 +16,9 @@ export PULSE_PROP="${PULSE_PROP:+$PULSE_PROP }module-stream-restore.id=sink-inpu
 export NIER_AUDIO_PACKET_US=5000 NIER_AUDIO_MIX_NICE=-10
 export NIER_RING_BACKOFF=1 NIER_PRESENT_MAX_VBLANKS=2
 export NIER_NO_FOG="${NIER_NO_FOG:-1}"
-export NIER_SHADOW=1 NIER_SHADOW_MASK_SCALE=0.75
+# Sombras: desligadas por padrão (FPS). SELECT+R1 no jogo liga ou desliga e grava a escolha em sombras.on.
+export NIER_SHADOW_MASK_SCALE=0.75
+unset NIER_SHADOW; [ -f "$dir/sombras.on" ] && export NIER_SHADOW=1
 export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$dir/shaders" NXGL_PIPELINE_CACHE="$dir/cache/pipelines.bin"
 unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE SDL_VIDEODRIVER NIER_INPUT_SCRIPT
 # o ES exporta SDL_VIDEO_DRIVER=mali (o SDL3 estático do jogo não tem): sem janela SDL, a imagem vai pela ponte do nxgl
@@ -33,10 +35,21 @@ audio="$dir/libnier-audio.so"; [ -f "$audio" ] || audio=
 # entrada volta em qualquer saída (fim normal, erro ou sinal do menu).
 gov=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 old=$(cat "$gov" 2>/dev/null)
-volta() { [ -n "$old" ] && echo "$old" > "$gov" 2>/dev/null; }
+# Agendador: migração e preempção mais rápidas durante o jogo (a lógica esperava vaga 19 % do tempo; ficou em 11 %).
+sd=/sys/kernel/debug/sched
+m0=$(cat $sd/migration_cost_ns 2>/dev/null); w0=$(cat $sd/wakeup_granularity_ns 2>/dev/null); g0=$(cat $sd/min_granularity_ns 2>/dev/null)
+volta() {
+  [ -n "$old" ] && echo "$old" > "$gov" 2>/dev/null
+  [ -n "$m0" ] && echo "$m0" > $sd/migration_cost_ns 2>/dev/null
+  [ -n "$w0" ] && echo "$w0" > $sd/wakeup_granularity_ns 2>/dev/null
+  [ -n "$g0" ] && echo "$g0" > $sd/min_granularity_ns 2>/dev/null
+}
 trap 'volta' EXIT
 trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT HUP
 [ -n "$old" ] && echo performance > "$gov" 2>/dev/null
+[ -n "$m0" ] && echo 0 > $sd/migration_cost_ns 2>/dev/null
+[ -n "$w0" ] && echo 500000 > $sd/wakeup_granularity_ns 2>/dev/null
+[ -n "$g0" ] && echo 750000 > $sd/min_granularity_ns 2>/dev/null
 LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD${audio:+:}}$audio" ./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
   --headless --log_file="$dir/logs/runtime.log" --log_level=info > "$dir/logs/console.log" 2>&1 &
 pid=$!

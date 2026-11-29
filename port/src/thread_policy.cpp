@@ -32,11 +32,11 @@ bool Read(int tid, std::string& name, unsigned long long& cpu) {
 }
 struct Policy {
   Policy() {
-    const int game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0), light = Setting("NIER_LIGHT_NICE", 0);
-    if (!game && !draw && !core) return;
+    const int rt = Setting("NIER_GAME_RT", 0), game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0), light = Setting("NIER_LIGHT_NICE", 0);
+    if (!game && !draw && !core && !rt) return;
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
-      std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0;
+      std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0, rtLogic = 0, rtMixer = 0;
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(2));
         const int mixer = nier_mixer_tid.load(); int top = 0; unsigned long long topCpu = 0, logicCpu = 0;
@@ -49,7 +49,13 @@ struct Policy {
             all.push_back(tid);
             auto it = last.find(tid); const bool known = it != last.end(); const unsigned long long delta = known ? cpu - it->second : 0; last[tid] = cpu;
             // A mixagem (papel certo, vem do gancho) nunca disputa o posto de lógica: antes as duas trocavam de lugar.
-            if (tid == mixer) { if (light) give(tid, light); continue; }
+            if (tid == mixer) {
+              if (light) give(tid, light);
+              // Com a lógica em tempo real, a mixagem fica um degrau acima: as duas se espalham pelos núcleos (o
+              // agendador de tempo real migra na hora) e o som nunca espera atrás da lógica.
+              if (rt && rtMixer != tid) { sched_param one{}; one.sched_priority = 2; if (!sched_setscheduler(tid, SCHED_FIFO, &one)) rtMixer = tid; }
+              continue;
+            }
             if (std::find(std::begin(nier_draw_tids), std::end(nier_draw_tids), tid) != std::end(nier_draw_tids)) { if (tid == logic) logic = 0; continue; }
             // Quem já pediu prioridade própria (desenho, render) fica como está.
             if (!given.count(tid) && getpriority(PRIO_PROCESS, id_t(tid)) != 0) continue;
@@ -71,6 +77,11 @@ struct Policy {
             std::fprintf(stderr, "[nier-prioridade] lógica: thread %d (%llu/200), mixagem: thread %d\n", top, topCpu, mixer);
           }
         } else wins = 0;
+        if (rt && logic && rtLogic != logic) {
+          sched_param none{}, one{}; one.sched_priority = 1;
+          if (rtLogic) sched_setscheduler(rtLogic, SCHED_OTHER, &none);
+          if (!sched_setscheduler(logic, SCHED_FIFO, &one)) rtLogic = logic;
+        }
         if (logic && core) {
           cpu_set_t others, mine; CPU_ZERO(&others); CPU_ZERO(&mine);
           for (int c = 0; c < 3; ++c) CPU_SET(c, &others);

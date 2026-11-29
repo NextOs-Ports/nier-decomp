@@ -1,5 +1,19 @@
 # Continuação do NieR de Xbox 360
 
+## Estado pausado em 29/11/2026, 13:55 (branch perf/hotlist-20261129)
+
+Pausado a pedido do dono. O que está na `main` é a versão aprovada (executável `9475fb434322`). O que está só na branch **não foi aprovado**:
+
+- `spatial_query.cpp` e `port/src/spatial_hooks.cpp`: cópia compacta das listas de colisão. A versão simples (centro e extensão) conferiu 1 milhão de baldes sem diferença, e sem ganho de FPS. A versão em grupos de 4, a atual, compila e **nunca rodou no aparelho** nem no nierverify. O nierverify não cobre a cópia, que fica desligada nele. Conferir com `NIER_SQ_VERIFY=1`. Só três funções de escrita foram ganchadas; as outras que podem tocar o hash (`825C4878`, `825C4BA8`, `825C4E20`, `825C52B0` e vizinhas) não foram lidas.
+- `SELECT+R1` liga e desliga as sombras, e o lançador da branch as deixa desligadas por padrão. Nunca abriu. `nier_toggle_shadows` ignora `sombras.on` até a próxima abertura e roda fora da thread de render.
+- O lançador da branch muda `migration_cost_ns`, `wakeup_granularity_ns` e `min_granularity_ns` do kernel durante o jogo e devolve na saída por trap. É ajuste do sistema inteiro: um SIGKILL no lançador deixa os valores. Duas rodadas com ele deram 27,7/27,7/21,4 e 25,8/26,3/22,4, então o ganho **não está provado**. O comentário "19 % para 11 %" do lançador vem de uma única rodada.
+- `NIER_GAME_RT=1` (lógica e mixagem em tempo real): 28,6/27,6/21,2, mas 68 buracos de som em 27 s. Reprovado.
+- Registro `[nier-travada]` para quadros acima de 70 ms: compila, não rodou.
+
+Medido na vila (parado / caminhada / giro / depois): sem sombra 28,3/27,1/22,5/28,6 e 28,7/26,4/20,3/28,1; com sombra 27,5/26,7/19,6/27,0 e 27,7/26,4/21,2/28,2. Ganho de cerca de 1 parado, nada claro na caminhada. `NIER_GAME_CORE=1`: 25,5/26,6/23,5/28,8 e 18,3/18,6/17,9/17,6, reprovado. A meta de +5 FPS não foi atingida.
+
+O 132 reiniciou às 13:52 pela atualização r216, no meio de uma prova.
+
 ## Movimento e som em 29/11/2026
 
 O lançador liga `NIER_DT_SMOOTH=1` (passo do jogo suavizado em `port/src/timing_probe.cpp`, soma igual ao tempo real), `NIER_SHADOW_RATE=1` (sombra em todo quadro) e carrega `libnier-audio.so` por `LD_PRELOAD` com `NIER_AUDIO_GAIN=2` (`tools/nextos/audio_gain.c`: estéreo em float, dobro do volume, limitador). A biblioteca é compilada à parte com o GCC do toolchain do NextOS (`-O3 -mcpu=cortex-a35 -shared -fPIC`) e fica ao lado do executável; sem ela o jogo abre com o volume antigo. A política de threads escolhe a lógica pela thread de jogo mais pesada e estável; mixagem e desenho se declaram e ficam fora da disputa. Falta medir som e movimento fora da vila: na partida do dono, com a versão anterior, havia de 34 a 51 buracos de som em 25 s numa área a 19 quadros/s. [Medições](../evidence/movimento-som-20261129.md)

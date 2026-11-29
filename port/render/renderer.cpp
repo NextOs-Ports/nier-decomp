@@ -4172,6 +4172,17 @@ void RenderThread() {
     }
     g_swapMs += std::chrono::duration<double, std::milli>(now - tp).count();
     g_lastFrameMs = std::chrono::duration<double, std::milli>(now - last).count();
+    {  // Travadinha: quadro acima de 70 ms diz onde o tempo ficou (espera do jogo, reprodução, troca) e o que entrou de novo.
+      static double pTex = 0, pDec = 0, pUp = 0; static uint64_t pBuf = 0, pBytes = 0; static size_t pProg = 0, pTexN = 0; static unsigned said = 0;
+      const double total = g_lastFrameMs.load(), replay = std::chrono::duration<double, std::milli>(tp - tr).count(), swap = std::chrono::duration<double, std::milli>(now - tp).count();
+      if (total > 70 && said < 400 && frameDraws > 60) {
+        ++said;
+        std::fprintf(stderr, "[nier-travada] quadro %llu: %.0f ms = espera do jogo %.0f + reprodução %.0f + troca %.0f | texturas %.0f ms (decod %.0f envio %.0f, novas %zd) buffers novos %llu (%llu KB) programas novos %zd\n",
+                     (unsigned long long)g_frames.load(), total, total - replay - swap, replay, swap, g_textureMs - pTex, g_decodeMs - pDec, g_uploadMs - pUp, ssize_t(g_textures.size()) - ssize_t(pTexN),
+                     (unsigned long long)(g_bufferUploads - pBuf), (unsigned long long)((g_bufferUploadBytes - pBytes) >> 10), ssize_t(g_programs.size()) - ssize_t(pProg));
+      }
+      pTex = g_textureMs; pDec = g_decodeMs; pUp = g_uploadMs; pBuf = g_bufferUploads; pBytes = g_bufferUploadBytes; pProg = g_programs.size(); pTexN = g_textures.size();
+    }
     last = now;
     uint64_t n = ++g_frames;
     TrimGuestTextures(n);
@@ -4859,3 +4870,9 @@ Stats ReadStats() {
 }
 
 }  // namespace nier::render
+
+// SELECT+R1 (port/src/lifecycle.h): a reprodução lê g_skipShadow a cada quadro.
+extern "C" bool nier_toggle_shadows() {
+  nier::render::g_skipShadow = !nier::render::g_skipShadow;
+  return !nier::render::g_skipShadow;
+}
