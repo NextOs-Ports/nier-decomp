@@ -4,8 +4,38 @@
 static void gravacao_fixture(const std::string& kind, uint32_t addr, int i, std::mt19937_64& rng, PPCContext& in, std::vector<uint8_t>& s, std::vector<uint8_t>&) {
   auto put = [&](uint32_t a, uint32_t v) { v = __builtin_bswap32(v); std::memcpy(s.data() + (a - kScratch), &v, 4); };
   auto real = [&](uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); put(a, v); };
+  if (kind == "render_queue") {
+    // Fila de 8259CCE8 em q: nós de 32 bytes ligados em ordem embaralhada, sentinela em q+32768.
+    const uint32_t q = kScratch + 0x20000, head = q + 32768, boxes = kScratch + 0x10000;
+    const uint32_t n = i % 8 ? 1 + rng() % (i % 5 ? 40 : 300) : rng() % 3;
+    for (uint32_t k = 0; k <= 1024; ++k) { const uint32_t p = q + 32 * k; put(p, p); put(p + 4, p); put(p + 8, p); }
+    std::vector<uint32_t> order(n); for (uint32_t k = 0; k < n; ++k) order[k] = q + 32 * k;
+    if (i % 3) std::shuffle(order.begin(), order.end(), rng);
+    uint32_t prev = head;
+    for (uint32_t p : order) { put(prev, p); put(p + 4, prev); prev = p; }
+    put(prev, head); put(head + 4, prev);
+    for (uint32_t k = 0; k < n; ++k) {
+      const uint32_t p = q + 32 * k, part = boxes + 0x100 * (rng() % 64), model = part + 0x40;
+      real(p + 12, i % 4 ? float(int(rng() % 4001) - 2000) / 8.f : float(rng() % 4));
+      if (i % 37 == 0 && rng() % 8 == 0) put(p + 12, 0x7FC00000);   // chave NaN: comparação desordenada
+      put(p + 16, part); put(p + 20, part); put(p + 24, rng() % 2 ? boxes + 0x100 * uint32_t(rng() % 64) : 0); put(p + 28, uint32_t(rng()));
+      put(part + 24, model);
+      for (uint32_t c = 0; c < 3; ++c) { const float lo = float(int(rng() % 4001) - 2000) / 16.f; real(model + 32 + 4 * c, lo); real(model + 48 + 4 * c, lo + float(rng() % 1000) / 16.f); }
+    }
+    put(q + 32780, n); put(q + 32784, uint32_t(rng()));
+    for (uint32_t m = 0; m < 3; ++m) for (uint32_t c = 0; c < 16; ++c) real(q + 32800 + 64 * m + 4 * c, i % 7 ? float(int(rng() % 513) - 256) / 128.f : (c % 5 == 0 ? 1.f : 0.f));
+    real(q + 32992, float(rng() % 1000) / 100.f);
+    if (addr == 0x8259CD20) {
+      const uint32_t first = boxes + 0x8000, last = boxes + 0x8010;
+      put(first + 4, n ? order[0] : head); put(last + 4, head);
+      in.r3.u64 = head; in.r4.u64 = first; in.r5.u64 = last; in.r6.u64 = 0;
+    } else {
+      in.r3.u64 = q;
+      if (addr == 0x8259C818) { in.r4.u64 = boxes; in.r5.u64 = uint32_t(rng()); in.r6.u64 = uint32_t(rng()); }
+    }
+    return;
+  }
   if (kind != "draw_setup") return;
-  (void)real;
   const uint32_t dev = kScratch + 0x10000, obj = kScratch + 0x20000, free_ = kScratch + 0x60000;
   auto ref = [&]() -> uint32_t { return rng() % 3 ? free_ + uint32_t(rng() % 256) * 64 : 0; };
   // Dispositivo: filas com espaço (1 em 16 cheia), cercas às vezes ligadas, referências nulas ou válidas.
