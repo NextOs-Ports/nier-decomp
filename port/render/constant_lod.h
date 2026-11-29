@@ -8,7 +8,9 @@ struct ConstantLod { int index=-1, component=0; uint32_t samplers=0; };
 // input varying and a VS export that copies one uniform component. Other LOD
 // expressions remain outside this specialization; never guess from shader ID.
 inline ConstantLod ParseConstantLod(const std::string& vs,const std::string& ps) {
-  ConstantLod out;std::regex set(R"(// NIER_SET_LOD r\[(\d+)\]\.([xyzw]))");
+  ConstantLod out;
+  if (ps.find("// NIER_SET_LOD ") == std::string::npos) return out;
+  static const std::regex set(R"(// NIER_SET_LOD r\[(\d+)\]\.([xyzw]))");
   std::string reg,component;size_t first=std::string::npos;
   for(auto i=std::sregex_iterator(ps.begin(),ps.end(),set);i!=std::sregex_iterator();++i){
     if(reg.empty()){reg=(*i)[1];component=(*i)[2];first=i->position();}
@@ -19,7 +21,7 @@ inline ConstantLod ParseConstantLod(const std::string& vs,const std::string& ps)
   std::string prefix=ps.substr(0,first);if(!std::regex_search(prefix,m,init))return out;std::string varying=m[1];
   std::regex write("r\\["+reg+"\\]\\.([xyzw]+) =");
   for(auto i=std::sregex_iterator(prefix.begin(),prefix.end(),write);i!=std::sregex_iterator();++i)if((*i)[1].str().find(component)!=std::string::npos)return out;
-  std::regex sample(R"(// NIER_LOD_SAMPLE (\d+))");uint32_t slots=0;
+  static const std::regex sample(R"(// NIER_LOD_SAMPLE (\d+))");uint32_t slots=0;
   for(auto i=std::sregex_iterator(ps.begin(),ps.end(),sample);i!=std::sregex_iterator();++i){unsigned s=std::stoul((*i)[1]);if(s<32)slots|=1u<<s;}
   if(!slots)return out;
   for(unsigned slot=0;slot<32;++slot)if(slots&(1u<<slot)){

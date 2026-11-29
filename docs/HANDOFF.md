@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Giro de câmera em 29/11/2026
+
+O Aquário 132 usa o executável do lote 15 com preparação de pipelines Vulkan e a lista aprendida na vila. A caminhada marcou 17,61 FPS. No giro, ainda houve sete intervalos acima de 100,5 ms, e o log registrou ligações de programas durante a revelação de novos materiais. [Tempos do HDMI e identificação da versão](../evidence/giro-camera-20261129.md)
+
 ## Rodadas de 100 funções em 29/11/2026
 
 O Aquário 132 está com o lote 15 instalado, totalizando 700 funções nos lotes da série. [Medições e identificação dos executáveis](../evidence/cpp-lotes-11-15-20261129.md)

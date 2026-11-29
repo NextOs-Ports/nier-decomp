@@ -197,7 +197,14 @@ struct GShader {
 struct UniformRef { uint8_t stage; uint32_t offset; uint32_t count; uint32_t comps; bool isInt; };
 struct LocEntry { std::string name; std::vector<UniformRef> refs; int samplerIdx = -1; uint32_t arraySize = 1; GLenum type = GL_FLOAT_VEC4; };
 struct SamplerBinding { uint32_t binding; int unit = 0; };
+struct StageCode {
+  uint64_t file = 0, content = 0;
+  bool operator==(const StageCode& b) const { return file == b.file && content == b.content; }
+};
 struct GProg {
+  // File keys locate SPIR-V. Content keys also distinguish offline replacements.
+  StageCode code[4]{}; // vertex, fragment, depth prepass, fragment without discard
+  uint64_t samplerMask = 0;
   GLuint vs = 0, fs = 0;
   std::map<std::string, GLuint> bindAttr;
   bool linked = false;
@@ -644,9 +651,7 @@ uint32_t AttribBytes(const Attrib& a) {
 
 
 
-VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
-  auto it = g_pipelines.find(key);
-  if (it != g_pipelines.end()) return it->second;
+VkPipeline CreatePipeline(const GProg& p, const PipeKey& key) {
   VkPipelineShaderStageCreateInfo st[2]{};
   for (int s = 0; s < 2; ++s) {
     st[s].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -701,8 +706,60 @@ VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
     const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     if (ms>=10) std::fprintf(stderr,"[nier-shader-time] pipeline %u %.2f ms\n",key.prog,ms);
   }
-  ++g_stats.pipelinesCreated;
-  g_pipelines.emplace(key,pipe);
+  return pipe;
+}
+
+// GL program names change between sessions. Vulkan pipeline compatibility here
+// is determined by the exact stage binaries, descriptor layout and fixed state.
+struct PipelineRecipe {
+  StageCode vertex, fragment;
+  uint64_t bindings;
+  PipeKey state;
+  bool operator==(const PipelineRecipe& b) const {
+    return vertex==b.vertex && fragment==b.fragment && bindings==b.bindings &&
+           PipelineEqual{}(state,b.state);
+  }
+};
+struct RecipeHash {
+  size_t operator()(const PipelineRecipe& k) const {
+    return PipelineHash{}(k.state) ^ size_t(k.vertex.content + 31*k.fragment.content + k.bindings);
+  }
+};
+constexpr size_t kRecipeLimit = 384;
+std::vector<PipelineRecipe> g_recipes;
+std::unordered_map<PipelineRecipe,VkPipeline,RecipeHash> g_readyRecipes;
+nxgl::PipelineCacheFile g_recipeFile;
+bool g_collectRecipes = false, g_recipesDirty = false;
+unsigned g_recipeHits = 0;
+
+VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
+  auto it = g_pipelines.find(key);
+  if (it != g_pipelines.end()) return it->second;
+  const unsigned variant = key.pad >> 4;
+  PipelineRecipe recipe{p.code[0],p.code[1+variant],p.samplerMask,key};
+  recipe.state.prog = 0;
+  const bool cacheable = g_collectRecipes && recipe.vertex.file && recipe.fragment.file;
+  if (cacheable) {
+    auto warmed = g_readyRecipes.find(recipe);
+    if (warmed != g_readyRecipes.end()) {
+      g_pipelines.emplace(key,warmed->second);
+      ++g_recipeHits;
+      return warmed->second;
+    }
+  }
+  const VkPipeline pipe = CreatePipeline(p,key);
+  if (pipe) {
+    g_pipelines.emplace(key,pipe);
+    ++g_stats.pipelinesCreated;
+    if (cacheable) {
+      // Record only from the normal render path; a cache miss always draws normally.
+      if (std::find(g_recipes.begin(),g_recipes.end(),recipe)==g_recipes.end()) {
+        if (g_recipes.size()==kRecipeLimit) g_recipes.erase(g_recipes.begin());
+        g_recipes.push_back(recipe);
+        g_recipesDirty=true;
+      }
+    }
+  }
   return pipe;
 }
 
@@ -784,17 +841,36 @@ const glslang_resource_t* DefaultResource() {
 
 bool g_glslangReady = false;
 std::string g_spirvCacheDir;
-bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log) {
+std::string SpirvPath(uint64_t key) {
+  char name[32]; std::snprintf(name,sizeof name,"/%016llx.spv",(unsigned long long)key);
+  return g_spirvCacheDir + name;
+}
+bool ReadSpirv(const std::string& path,std::vector<uint32_t>& out) {
+  FILE* f=std::fopen(path.c_str(),"rb");
+  if (!f) return false;
+  bool ok=false;
+  if (!std::fseek(f,0,SEEK_END)) {
+    const long bytes=std::ftell(f);
+    if (bytes>=20 && bytes<=16*1024*1024 && bytes%4==0 && !std::fseek(f,0,SEEK_SET)) {
+      out.resize(size_t(bytes)/4);
+      ok=std::fread(out.data(),1,size_t(bytes),f)==size_t(bytes) && out.front()==0x07230203u;
+    }
+  }
+  std::fclose(f);
+  if (!ok) out.clear();
+  return ok;
+}
+bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log,
+                  StageCode* identity=nullptr) {
   uint64_t key = Fnv(src.data(), src.size(), fragment ? 7 : 3);
+  auto identify = [&] {
+    if (identity && g_collectRecipes)
+      *identity = {key,Fnv(out.data(),out.size()*sizeof(uint32_t))};
+  };
   std::string cachePath;
   if (!g_spirvCacheDir.empty()) {
-    char n[40]; std::snprintf(n, sizeof n, "/%016llx.spv", (unsigned long long)key);
-    cachePath = g_spirvCacheDir + n;
-    if (FILE* f = std::fopen(cachePath.c_str(), "rb")) {
-      std::fseek(f, 0, SEEK_END); long sz = std::ftell(f); std::fseek(f, 0, SEEK_SET);
-      if (sz > 0 && sz % 4 == 0) { out.resize(size_t(sz) / 4); if (std::fread(out.data(), 1, size_t(sz), f) == size_t(sz)) { std::fclose(f); return true; } }
-      std::fclose(f);
-    }
+    cachePath=SpirvPath(key);
+    if (ReadSpirv(cachePath,out)) { identify(); return true; }
   }
   if (!g_glslangReady) { glslang_initialize_process(); g_glslangReady = true; }
   glslang_input_t in{};
@@ -821,7 +897,100 @@ bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& 
     std::string tmp = cachePath + ".tmp";
     if (FILE* f = std::fopen(tmp.c_str(), "wb")) { std::fwrite(out.data(), 4, out.size(), f); std::fclose(f); std::rename(tmp.c_str(), cachePath.c_str()); }
   }
+  identify();
   return true;
+}
+
+// Recipe files are private to the backend ABI and to the exact Vulkan driver.
+struct RecipeHeader {
+  uint32_t magic, version, vendor, device, driver, count;
+  uint8_t uuid[VK_UUID_SIZE];
+  uint64_t checksum;
+};
+RecipeHeader RecipeIdentity() {
+  RecipeHeader h{0x4e57524d,1,V.props.vendorID,V.props.deviceID,V.props.driverVersion};
+  std::memcpy(h.uuid,V.props.pipelineCacheUUID,sizeof h.uuid);
+  return h;
+}
+
+void ReadRecipes(const std::string& path) {
+  FILE* file = std::fopen(path.c_str(),"rb");
+  if (!file) return;
+  RecipeHeader h{}, expected = RecipeIdentity();
+  if (std::fread(&h,sizeof h,1,file)==1 &&
+      !std::memcmp(&h,&expected,offsetof(RecipeHeader,count)) &&
+      !std::memcmp(h.uuid,expected.uuid,sizeof h.uuid) && h.count && h.count<=kRecipeLimit) {
+    std::vector<PipelineRecipe> recipes(h.count);
+    if (std::fread(recipes.data(),sizeof(PipelineRecipe),recipes.size(),file)==recipes.size() &&
+        std::fgetc(file)==EOF && h.checksum==Fnv(recipes.data(),recipes.size()*sizeof(PipelineRecipe)) &&
+        std::all_of(recipes.begin(),recipes.end(),[](const PipelineRecipe& recipe) {
+          const PipeKey& k=recipe.state;
+          return recipe.vertex.file && recipe.fragment.file && k.prog==0 && k.nattr<=16 &&
+                 (k.pad>>4)<=2 && (k.pad&15)<=8 && k.topo<=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+        })) g_recipes=std::move(recipes);
+  }
+  std::fclose(file);
+}
+
+void SaveRecipes() {
+  RecipeHeader h=RecipeIdentity();
+  h.count=uint32_t(g_recipes.size());
+  const size_t size=g_recipes.size()*sizeof(PipelineRecipe);
+  h.checksum=Fnv(g_recipes.data(),size);
+  std::vector<uint8_t> bytes(sizeof h+size);
+  std::memcpy(bytes.data(),&h,sizeof h);
+  std::memcpy(bytes.data()+sizeof h,g_recipes.data(),size);
+  g_recipeFile.submit(std::move(bytes));
+  g_recipesDirty=false;
+}
+
+void PrepareKnownPipelines() {
+  const char* path=std::getenv("NXGL_PIPELINE_CACHE");
+  if (!path || !*path || g_spirvCacheDir.empty()) return;
+  const std::string filename=std::string(path)+".warm";
+  ReadRecipes(filename);
+  g_recipeFile.start(filename,{});
+  g_collectRecipes=true;
+  if (g_recipes.empty() || Env("NXGL_SKIP_PIPELINE_WARMUP")) return;
+  const auto start=Clock::now();
+  std::map<std::pair<uint64_t,uint64_t>,VkShaderModule> modules;
+  std::map<uint64_t,VkPipelineLayout> layouts;
+  auto module=[&](StageCode code) {
+    auto [it,inserted]=modules.try_emplace({code.file,code.content},VK_NULL_HANDLE);
+    if (inserted) {
+      std::vector<uint32_t> words;
+      if (ReadSpirv(SpirvPath(code.file),words) &&
+          Fnv(words.data(),words.size()*4)==code.content) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize=words.size()*4; ci.pCode=words.data();
+        VKCHECK(vkCreateShaderModule(V.dev,&ci,nullptr,&it->second));
+      }
+    }
+    return it->second;
+  };
+  for (auto it=g_recipes.rbegin(); it!=g_recipes.rend(); ++it) {
+    if (Clock::now()-start>=std::chrono::seconds(6)) break;
+    GProg program{};
+    program.mods[0]=module(it->vertex);
+    program.mods[1]=module(it->fragment);
+    if (!program.mods[0] || !program.mods[1]) continue;
+    program.modPre=program.modNoKill=program.mods[1];
+    auto [layout,inserted]=layouts.try_emplace(it->bindings,VK_NULL_HANDLE);
+    if (inserted) {
+      const VkDescriptorSetLayout sets[]={g_uboLayout,TexLayout(it->bindings)};
+      VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+      info.setLayoutCount=2; info.pSetLayouts=sets;
+      VKCHECK(vkCreatePipelineLayout(V.dev,&info,nullptr,&layout->second));
+    }
+    program.layout=layout->second;
+    if (program.layout) {
+      if (VkPipeline pipe=CreatePipeline(program,it->state)) g_readyRecipes.emplace(*it,pipe);
+    }
+  }
+  for (const auto& entry:modules) vkDestroyShaderModule(V.dev,entry.second,nullptr);
+  for (const auto& entry:layouts) vkDestroyPipelineLayout(V.dev,entry.second,nullptr);
+  std::fprintf(stderr,"[nier-warm] prepared=%zu known=%zu startup_ms=%.1f\n",
+      g_readyRecipes.size(),g_recipes.size(),std::chrono::duration<double,std::milli>(Clock::now()-start).count());
 }
 
 // ------------------------------------------------------------------------------------------------ fim de quadro
@@ -967,6 +1136,7 @@ void SavePipelineCache() {
 }
 
 void EndFrame() {
+  if (g_recipesDirty && g_frameSerial%16==0) SaveRecipes();
   struct ResetPassIndex { ~ResetPassIndex() { g_passInFrame = 0; } } resetPassIndex;
   {  // pipelines novos: grava o cache depois de 120 quadros sem pipeline novo (fora dos picos de compilação)
     static uint64_t sincePipe = 0, created = 0, savedAt = 0;
@@ -980,6 +1150,7 @@ void EndFrame() {
     acc.gpuWaitMs += g_stats.gpuWaitMs; acc.depthElided += g_stats.depthElided; acc.loadsElided += g_stats.loadsElided; acc.prepassDraws += g_stats.prepassDraws;
     g_stats = nxgl::Stats{};
     if (++frames == 120) {
+      if (g_recipeHits) std::fprintf(stderr,"[nier-warm] cumulative_hits=%u\n",g_recipeHits);
       const double f = 120.0;
       std::fprintf(stderr, "[nxgl] pré-passes por quadro: %.1f\n", acc.prepassDraws / f);
       std::fprintf(stderr, "[nxgl] por quadro: %.1f passes, %.0f desenhos, %.1f cargas de cor evitadas, %.1f profundidades retiradas, %.1f conjuntos de descritores, %.0f KB uniformes, %.0f KB envio, %.1f submissões, %.1f leituras; pipelines novos %llu; espera de cerca %.2f ms\n",
@@ -1561,6 +1732,7 @@ void InitDevice() {
   std::fprintf(stderr, "[nxgl] Vulkan pronto: %s, API %u.%u, profundidade fmt %d, alinhamento UBO %llu\n", V.name.c_str(),
                VK_VERSION_MAJOR(V.props.apiVersion), VK_VERSION_MINOR(V.props.apiVersion), int(V.depthFormat),
                (unsigned long long)V.props.limits.minUniformBufferOffsetAlignment);
+  PrepareKnownPipelines();
   V.ready = true;
   // textura branca 1x1 (amostrador sem textura)
   g_whiteTex = g_nextName++;
@@ -2118,8 +2290,8 @@ void nxglLinkProgram(GLuint program) {
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.raw.frag", dd, program, (unsigned long long)Fnv(fsIt->second.src.data(), fsIt->second.src.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(fsIt->second.src.c_str(), f); std::fclose(f); }
   }
   std::vector<uint32_t> sv, sf; std::string log;
-  if (!CompileSpirv(cv.source, false, sv, log)) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
-  if (!CompileSpirv(cf.source, true, sf, log)) { p.log = "PS: " + log; std::fprintf(stderr, "[nxgl] PS não compilou: %s\n%s\n", log.c_str(), cf.source.c_str()); return; }
+  if (!CompileSpirv(cv.source, false, sv, log, &p.code[0])) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
+  if (!CompileSpirv(cf.source, true, sf, log, &p.code[1])) { p.log = "PS: " + log; std::fprintf(stderr, "[nxgl] PS não compilou: %s\n%s\n", log.c_str(), cf.source.c_str()); return; }
   for (int s = 0; s < 2; ++s) {
     auto& code = s ? sf : sv;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -2148,7 +2320,7 @@ void nxglLinkProgram(GLuint program) {
       std::string nk = src;
       for (size_t at = m; (at = nk.find("discard;", at)) != std::string::npos && at < lim; ++at) nk.replace(at, 8, ";       ");
       std::vector<uint32_t> s1, s2; std::string l2;
-      if (CompileSpirv(pre, true, s1, l2) && CompileSpirv(nk, true, s2, l2)) {
+      if (CompileSpirv(pre, true, s1, l2, &p.code[2]) && CompileSpirv(nk, true, s2, l2, &p.code[3])) {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = s1.size() * 4; ci.pCode = s1.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modPre));
         ci.codeSize = s2.size() * 4; ci.pCode = s2.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modNoKill));
@@ -2185,6 +2357,7 @@ void nxglLinkProgram(GLuint program) {
     }
   };
   addSamplers(cv, true); addSamplers(cf, false);
+  p.samplerMask = mask;
   p.texLayout = mask ? TexLayout(mask) : VK_NULL_HANDLE;
   VkDescriptorSetLayout sets[2] = {g_uboLayout, p.texLayout ? p.texLayout : TexLayout(0)};
   VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};

@@ -28,6 +28,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Som, cenário distante e tempos de quadro na vila do Aquário | done | [registro](../../evidence/som-fps-vila-20261128.md) |
 | Visibilidade da vila e profundidade da margem no Aquário | done | [registro](../../evidence/agua-neblina-vila-20261128.md) |
 | Materiais de corpo inteiro e espada na vila do Aquário | done | [registro](../../evidence/personagem-inteiro-20261129.md) |
+| Preparação de pipelines e giro da câmera medido no HDMI | done | [registro](../../evidence/giro-camera-20261129.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

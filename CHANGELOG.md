@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- O Aquário prepara na abertura os pipelines já vistos na vila. No giro de câmera medido no HDMI, o FPS passou de 9,25 para 13,30 e a maior pausa caiu de 1.151 para 384 ms. A preparação levou 5,58 s. [Medição do giro](evidence/giro-camera-20261129.md)
+
 - Lote 15: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O lote reconstrói atualização de poses, chaves de escala, hierarquias de ossos e testes de esfera e caixa contra os seis planos da câmera. No renderizador, o caminho normal evita cópias redundantes de descritores de vértices, varreduras de unidades de textura ociosas e leituras de relógio por desenho usadas só pelo perfil detalhado.
 
 - Lote 14: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O decodificador de streaming passou para C++ com reservas e devoluções dos canais, leitura dos cabeçalhos ADX, fim de pacote e esgotamento de espaço. A seleção dos filtros CTX1 agora alcança o caminho de mipmaps originais. O log da Mali confirmou RG8 e nove níveis de detalhe do jogo em uma textura de 512×512.
