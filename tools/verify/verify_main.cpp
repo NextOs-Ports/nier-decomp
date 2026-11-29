@@ -538,7 +538,106 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "vector_lengths" && i % 4) {
+        if (fixture == "constant_copy") {
+          in.r3.u64 = object + i%16;
+          in.r4.u64 = rng()%32;
+          in.r6.u64 = i%19;
+          const uint32_t dst = (in.r3.u32 + (uint32_t(spec.at("first").lo) + in.r4.u32)*16) & ~15u;
+          in.r5.u64 = i%3 ? dst + int(rng()%127)-63 : data + i%16;
+        } else if (fixture == "sampled_curve") {
+          in.r3.u64 = object;
+          in.r4.u64 = rng()%35;
+          in.f1.f64 = double(rng()%257)/256;
+          const unsigned count = i%3 ? 1+rng()%24 : 0;
+          put(object, count);
+          for (unsigned n=0; n<64; ++n) {
+            const float v = n%2 ? (int(rng()%1025)-512)/16.f : float(n)/32.f;
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            put(object+4+n*4, bits);
+          }
+        } else if (fixture == "bucket_links") {
+          in.r3.u64 = object;
+          for (unsigned n = 0; n <= 1024; ++n) {
+            const uint32_t entry = object + n * 32, neighbor = entry + 8;
+            const uint32_t other = (n+i) % 3 ? neighbor : entry;
+            put(entry, other); put(entry+4, other);
+            put(neighbor, entry); put(neighbor+4, entry);
+          }
+          // An aliased link makes an extra unlink of an interior entry observable.
+          const uint32_t aliased = object + 512*32;
+          if (i % 4 == 0) {
+            put(aliased, aliased + 8);
+            put(aliased+4, aliased + 4);
+          }
+        } else if (fixture == "angle_lanes") {
+          in.r3.u64 = data;
+          for (unsigned lane = 0; lane < 4; ++lane) {
+            float f = float(int(rng()%20001)-10000) / 256.f;
+            if (i % 7 == 0) f = (int(rng()%25)-12) * 1.57079632679f;
+            uint32_t bits;
+            std::memcpy(&bits, &f, 4);
+            put(data+4*lane, i % 11 ? bits : uint32_t(rng()));
+          }
+          if (i % 4 == 1) in.r4 = in.r3;
+          if (i % 4 == 2) in.r5 = in.r4;
+        } else if (fixture == "particle_basis") {
+          const unsigned count = i % 6, head = spec.at("head").lo;
+          const unsigned link = spec.at("link").lo, matrix = spec.at("matrix").lo;
+          in.r3.u64 = object;
+          const uint32_t first = kScratch + 0x22000;
+          put(object + head, count ? first : 0);
+          for (unsigned n = 0; n < count; ++n) {
+            const uint32_t node = first + n * 8192;
+            put(node + link, n+1 < count ? node + 8192 : 0);
+            for (unsigned k = 0; k < 16; ++k) {
+              float f = i % 13 ? (int(rng()%801)-400) / 16.f : 0.f;
+              uint32_t bits;
+              std::memcpy(&bits, &f, 4);
+              put(node + matrix + k * 4, bits);
+            }
+          }
+        } else if (fixture == "particle_release") {
+          const uint32_t pool = kScratch + 256, node = data + 8192;
+          const uint32_t prev = i % 3 ? data + 16384 : 0;
+          const uint32_t next = i % 5 ? data + 24576 : 0;
+          const unsigned link = spec.at("link").lo, tail = spec.at("tail").lo, free = spec.at("free").lo;
+          in.r3.u64 = pool;
+          in.r4.u64 = data;
+          put(data, i % 13 ? node : 0);
+          put(pool + tail, next ? next : node);
+          put(pool + tail + 4, prev ? prev : node);
+          put(pool + free, i % 2 ? data + 32768 : 0);
+          put(pool + free + 4, 1 + bool(prev) + bool(next));
+          put(node + link, prev);
+          put(node + link + 4, next);
+          s[node + link + 8 - kScratch] = i % 7 != 0;
+        } else if (fixture == "optional_child") {
+          put(in.r3.u32 + spec.at("head").lo, i % 3 ? data : 0);
+        } else if (fixture == "count_chain") {
+          in.r3.u64 = object;
+          const unsigned count = i % 21;
+          put(object + spec.at("head").lo, count ? data : 0);
+          for (unsigned n = 0; n < count; ++n) {
+            put(data + n*32, n+1 < count ? data + (n+1)*32 : 0);
+            put(data + n*32 + 20, uint32_t(rng()));
+          }
+        } else if (fixture == "recycle_chain") {
+          in.r3.u64 = object;
+          const unsigned link = spec.at("next").lo, count = i % 7;
+          const unsigned stride = (link + 32 + 15) & ~15u;
+          const uint32_t fields = object + spec.at("first").lo;
+          put(object, count);
+          put(object + 4, data);
+          put(fields, count ? data : 0);
+          put(fields + 4, count ? data + (count-1)*stride : 0);
+          put(fields + 12, i % 5 ? data + 7*stride : 0);
+          put(fields + 16, count);
+          for (unsigned n = 0; n < count; ++n) {
+            put(data + n*stride + link, n+1 < count ? data + (n+1)*stride : 0);
+            put(data + n*stride + link+4, n ? data + (n-1)*stride : 0);
+          }
+        } else if (fixture == "vector_lengths" && i % 4) {
           const bool segment = e.addr == 0x8219c748;
           in.r3.u64 = object;
           in.r4.u64 = data;
@@ -647,7 +746,10 @@ int main(int argc, char** argv) {
           put(object + 12, dest);
           put(object + 16, i % 7 ? dest : 0);
           put(object + 20, i % 11 == 0);
-          if (i % 3 == 0) in.r4.u64 = data + 16;
+          if (i % 3 == 0) {
+            if (e.addr == 0x825b6440) in.r5.u64 = data + 16;
+            else in.r4.u64 = data + 16;
+          }
         }
       }
       if (spec.count("fixture") && spec["fixture"].kind == "range_alias") {

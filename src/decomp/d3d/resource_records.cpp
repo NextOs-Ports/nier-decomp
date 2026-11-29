@@ -82,3 +82,40 @@ NIER_DECOMP(sub_825B40F8) {
     ctx.r3.u64 = 1;
 }
 NIER_VERIFY_SPEC(sub_825B40F8, 0x825B40F8, "r3=ptr r4=bptr fixture=record_queue");
+
+// Detach the bucket sentinels in descending order, preserving the guest's
+// repeated reads when the previous and next pointers refer to the sentinel.
+NIER_DECOMP(sub_8259CCA0) {
+    auto detach = [&](uint32_t entry) {
+        const uint32_t next = ld32(base, entry), prev = ld32(base, entry + 4);
+        st32(base, prev, next);
+        st32(base, next + 4, prev);
+    };
+    uint32_t entry = ctx.r3.u32 + 32768;
+    detach(entry);
+    detach(entry);
+    for (unsigned i = 0; i < 1024; ++i) {
+        entry -= 32;
+        detach(entry);
+    }
+}
+NIER_VERIFY_SPEC(sub_8259CCA0, 0x8259CCA0, "r3=ptr fixture=bucket_links");
+
+NIER_DECOMP(sub_825B6440) {
+    const uint32_t queue = ctx.r3.u32;
+    ctx.r3.u64 = 0;
+    if (ld32(base, queue + 20)) return;
+    const uint32_t destination = ld32(base, queue + 16);
+    if (!destination) return;
+    const int64_t used = int64_t(int32_t(destination)) - int32_t(ld32(base, queue + 12));
+    if (uint64_t(used + 72) > uint64_t(int64_t(int32_t(ld32(base, queue + 4))))) return;
+    st32(base, queue + 16, destination + 72);
+    st32(base, queue + 8, ld32(base, queue + 8) + 1);
+    st32(base, destination, 0x48020000);
+    st32(base, destination + 4, ctx.r4.u32);
+    const uint32_t source = ctx.r5.u32 & ~15u;
+    for (unsigned row = 0; row < 4; ++row)
+        std::memmove(base + (destination + 8 + row*16), base + (source + row*16), 16);
+    ctx.r3.u64 = 1;
+}
+NIER_VERIFY_SPEC(sub_825B6440, 0x825B6440, "r4=int r5=bptr fixture=record_queue");

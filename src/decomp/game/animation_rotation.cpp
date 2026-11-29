@@ -141,3 +141,36 @@ NIER_DECOMP(sub_8218D508) {
     ctx.r3.u64 = uint16_t(index);
 }
 NIER_VERIFY_SPEC(sub_8218D508, 0x8218D508, "fixture=translation_keys nan=payload");
+
+// The curve either has 32 uniformly spaced values or interleaved time/value keys.
+NIER_DECOMP(sub_82214578) {
+    const uint32_t curve = ctx.r3.u32, sample = ctx.r4.u32;
+    ctx.fpscr.disableFlushMode();
+    if (ctx.r4.s32 >= 31) {
+        ctx.f1.f64 = ldf(base, curve + 128);
+        return;
+    }
+    const uint32_t count = ld32(base, curve);
+    const double one = ldf(base, 0x820007A4);
+    if (int32_t(count) <= 0) {
+        const double right = ldf(base, curve + (sample+2)*4), left = ldf(base, curve + (sample+1)*4);
+        const double w = float(one - ctx.f1.f64), term = float(right * ctx.f1.f64);
+        ctx.f1.f64 = float(std::fma(left, w, term));
+        return;
+    }
+    const double tick = float(double(float(ctx.r4.s32)) + ctx.f1.f64);
+    const double time = float(tick * ldf(base, 0x8200EDE4));
+    const int32_t end = int32_t(count * 2);
+    for (int32_t j = 2; j < end; j += 2) {
+        const uint32_t key = curve + uint32_t(j)*4;
+        const double nextTime = ldf(base, key+4);
+        if (time > nextTime) continue;
+        const double leftTime = ldf(base, key-4);
+        const double weight = float(double(float(nextTime - time)) / float(nextTime - leftTime));
+        const double left = ldf(base, key), right = ldf(base, key+8);
+        ctx.f1.f64 = float(std::fma(right, double(float(one - weight)), double(float(left * weight))));
+        return;
+    }
+    ctx.f1.f64 = ldf(base, curve + count*4);
+}
+NIER_VERIFY_SPEC(sub_82214578, 0x82214578, "fixture=sampled_curve nan=payload");

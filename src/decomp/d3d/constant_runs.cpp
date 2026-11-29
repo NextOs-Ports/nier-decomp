@@ -104,3 +104,30 @@ NIER_DECOMP(sub_82578418) {
 NIER_VERIFY_SPEC(sub_82578418, 0x82578418,
     "r3=const:0x40010000 r4=range:1..0xfffffffffffffffe r5=range:8192..20000 r6=const:0x40020000 "
     "@r3.48=const:0x40030000 @r3.52=const:0x40034000");
+
+namespace {
+void setConstants(PPCContext& ctx, uint8_t* base, unsigned first, unsigned dirtyOffset) {
+    const uint32_t device = ctx.r3.u32;
+    uint32_t dst = (device + (first + ctx.r4.u32) * 16) & ~15u;
+    uint32_t src = ctx.r5.u32, count = ctx.r6.u32;
+    // The guest loads four rows before storing any of them. A single memmove
+    // for the whole span would change forward-overlap behavior across groups.
+    while (count >= 4) {
+        std::memmove(base + dst, base + src, 64);
+        src += 64;
+        dst += 64;
+        count -= 4;
+    }
+    while (count--) {
+        std::memmove(base + dst, base + src, 16);
+        src += 16;
+        dst += 16;
+    }
+    st64(base, device + dirtyOffset, ld64(base, device + dirtyOffset) | ctx.r7.u64);
+}
+}
+
+NIER_DECOMP(sub_82570330) { setConstants(ctx, base, 120, 0); }
+NIER_VERIFY_SPEC(sub_82570330, 0x82570330, "fixture=constant_copy first=120");
+NIER_DECOMP(sub_82570408) { setConstants(ctx, base, 376, 8); }
+NIER_VERIFY_SPEC(sub_82570408, 0x82570408, "fixture=constant_copy first=376");

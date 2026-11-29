@@ -54,6 +54,16 @@ template<int Lane> inline Vector replace(PPCContext& ctx, Vector value, double s
     ctx.fpscr.disableFlushMode();
     return simde_mm_blend_ps(value, simde_mm_set1_ps(static_cast<float>(scalar_value)), 1 << (3-Lane));
 }
+// Refine the reciprocal square root with the VMX sequence, retaining its
+// rounding at each step for both length and direction.
+inline Vector refineInverseLength(Vector square) {
+    const auto half = simde_mm_set1_ps(0.5f);
+    const auto estimate = simde_mm_div_ps(simde_mm_set1_ps(1.f), simde_mm_sqrt_ps(square));
+    const auto error = simde_mm_sub_ps(half, simde_mm_mul_ps(simde_mm_mul_ps(square, half),
+                                                            simde_mm_mul_ps(estimate, estimate)));
+    return simde_mm_add_ps(estimate, simde_mm_mul_ps(estimate, error));
+}
+
 inline Vector zero_w(Vector value) { return simde_mm_blend_ps(value, simde_mm_setzero_ps(), 1); }
 inline Vector scale(PPCContext& ctx, Vector value, double factor) {
     ctx.fpscr.disableFlushMode();

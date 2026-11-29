@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Lotes 6 a 10 em 29/11/2026
+
+As funções 101 a 200 abrangem consultas de estado, listas, bases de partículas, curvas e constantes de desenho. O recibo reúne as duas medições no PC e identifica os casos que mais contribuíram para a diferença. [Resultados das 100 novas](../evidence/cpp-101-200-20261129.md)
+
 ## Personagem de corpo inteiro no Aquário em 29/11/2026
 
 O renderizador corrige a ordem dos canais CTX1. No Vulkan, os materiais identificados do corpo e equipamento recebem uma curva de cor na difusa e, quando a resolução interna é menor que 1280 de largura, um viés de meio mip em direção ao nível mais detalhado. `NIER_CHARACTER_DETAIL=0` desliga a personalização de materiais. O banco usou a mesma pose com a espada em mãos. [Prova visual e tempos na Mali](../evidence/personagem-inteiro-20261129.md)

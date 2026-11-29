@@ -111,3 +111,13 @@ NIER_DECOMP(sub_8256BB40) {
     setStateField(ctx, base, 10560, 5, 0x00000020u, 0x100);
 }
 NIER_VERIFY_SPEC(sub_8256BB40, 0x8256BB40, "r3=ptr r4=int");
+
+NIER_DECOMP(sub_8256AA88) {
+    setStateField(ctx, base, 10548, 2, 0x00000004u, 0x800);
+}
+NIER_VERIFY_SPEC(sub_8256AA88, 0x8256AA88, "r3=ptr r4=int");
+
+NIER_DECOMP(sub_8256AC38) {
+    setStateField(ctx, base, 10548, 20, 0x00700000u, 0x800);
+}
+NIER_VERIFY_SPEC(sub_8256AC38, 0x8256AC38, "r3=ptr r4=int");

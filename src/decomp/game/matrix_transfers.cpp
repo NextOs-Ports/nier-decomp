@@ -111,16 +111,6 @@ NIER_DECOMP(sub_821014E0) {
 }
 NIER_VERIFY_SPEC(sub_821014E0, 0x821014E0, "r3=bptr f1=f32 f2=f32 f3=f32 f4=f32");
 
-// Refine the reciprocal square root with the VMX sequence, retaining its
-// rounding at each step for both length and direction.
-static nier::particle::Vector refineInverseLength(nier::particle::Vector square) {
-    const auto half = simde_mm_set1_ps(0.5f);
-    const auto estimate = simde_mm_div_ps(simde_mm_set1_ps(1.f), simde_mm_sqrt_ps(square));
-    const auto error = simde_mm_sub_ps(half, simde_mm_mul_ps(simde_mm_mul_ps(square, half),
-                                                            simde_mm_mul_ps(estimate, estimate)));
-    return simde_mm_add_ps(estimate, simde_mm_mul_ps(estimate, error));
-}
-
 NIER_DECOMP(sub_8210AA88) {
     using namespace nier::particle;
     const Vector input = load(base, ctx.r3.u32);

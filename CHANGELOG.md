@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- Mais 100 funções do Xbox 360 foram reconstruídas em C++, chegando a 200 nos dez lotes. No PC, o novo grupo reduziu em 34,7% a soma dos tempos por chamada com o mesmo peso por função.
+
 - O personagem e sua espada ganharam mais detalhe na vila do Aquário. A iluminação agora lê na ordem correta os dois canais dos mapas CTX1. Os materiais do corpo e do equipamento recebem um ajuste de cor e de nitidez na resolução interna reduzida.
 
 ## 2026-11-28
