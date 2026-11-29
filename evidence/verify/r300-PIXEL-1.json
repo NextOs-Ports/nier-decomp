@@ -45,20 +45,6 @@
    "error": ""
   },
   {
-   "name": "sub_8256BD68",
-   "address": "0x8256BD68",
-   "file": "src/decomp/d3d/draw_setup.cpp",
-   "pass": true,
-   "equal": 2000,
-   "both_faulted": 0,
-   "time_inputs": 64,
-   "orig_ns": 31.1,
-   "decomp_ns": 28.4,
-   "time_ratio": 0.913,
-   "time_pass": true,
-   "error": ""
-  },
-  {
    "name": "sub_8256C6E0",
    "address": "0x8256C6E0",
    "file": "src/decomp/d3d/draw_setup.cpp",
