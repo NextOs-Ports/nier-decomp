@@ -45,7 +45,7 @@ class Prefetcher {
  public:
   uint64_t used = 0, stale = 0, inlineDone = 0, waited = 0;  // só a thread de desenho escreve
   static constexpr size_t kMaxJobs = 256;
-  const size_t maxBytes = (std::getenv("NIER_TEX_PREFETCH_MB") ? size_t(std::atoi(std::getenv("NIER_TEX_PREFETCH_MB"))) : 24u) << 20;
+  const size_t maxBytes = (std::getenv("NIER_TEX_PREFETCH_MB") ? size_t(std::atoi(std::getenv("NIER_TEX_PREFETCH_MB"))) : 48u) << 20;
 
   Prefetcher(xenos::Reader read, SignatureFn sign) : read_(read), sign_(sign) { std::thread([this] { Work(); }).detach(); }
 

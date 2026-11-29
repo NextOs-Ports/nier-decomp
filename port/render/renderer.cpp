@@ -630,7 +630,7 @@ void TrimGuestTextures(uint64_t frame) {
   if (frame % 60 != 0) return;
   // Textura fora da tela fica guardada até NIER_TEX_KEEP_MB de ociosas (padrão 0, a provar no aparelho): girar a câmera e voltar não
   // redecodifica. Passou do orçamento, sai a mais antiga. 0 = regra antiga (some com 120 quadros sem uso).
-  static const size_t keep = (std::getenv("NIER_TEX_KEEP_MB") ? size_t(std::atoi(std::getenv("NIER_TEX_KEEP_MB"))) : 64u) << 20;
+  static const size_t keep = (std::getenv("NIER_TEX_KEEP_MB") ? size_t(std::atoi(std::getenv("NIER_TEX_KEEP_MB"))) : 0u) << 20;
   std::vector<std::pair<uint64_t, GuestTextureKey>> idle; size_t idleBytes = 0;
   for (auto& [k, t] : g_textures) if (frame - t.lastUsed > 120) { idle.push_back({t.lastUsed, k}); idleBytes += t.bytes; }
   if (idleBytes <= keep && idle.size() < 1024) return;
