@@ -4156,6 +4156,10 @@ void RenderThread() {
     }
     g_queueCv.notify_all();
     auto tr = Clock::now();
+    // NIER_STALL_MS=<n>: quadro de mais de n ms sai no log com as parcelas desta thread (diagnóstico de tranco)
+    static const double stallMs = std::getenv("NIER_STALL_MS") ? std::atof(std::getenv("NIER_STALL_MS")) : 0.0;
+    const double s0[4] = {g_textureMs, g_sigMs, g_decodeMs, g_uploadMs};
+    const size_t programs0 = g_programs.size(), textures0 = g_textures.size();
     static bool abCycle = std::getenv("NIER_AB_CYCLE") != nullptr;
     static int abPeriod = std::getenv("NIER_AB_PERIOD") ? std::max(2, std::atoi(std::getenv("NIER_AB_PERIOD"))) : 6;
     static Clock::time_point abStart{}; static bool abOn = false;
@@ -4179,6 +4183,9 @@ void RenderThread() {
     InvalidateGl();
     g_depthKeep.clear();  // apresentação (e auditoria opt-in) mexem no estado fora do cache
     auto now = Clock::now();
+    if (stallMs > 0 && Ms(tr, now) + Ms(last, tr) > stallMs)
+      std::fprintf(stderr, "[nier-tranco] quadro %llu: espera do jogo %.1f | replay %.1f (texturas %.1f = hash %.1f decod %.1f envio %.1f; programas %.1f, %zu novos; texturas novas %zu) | apresentação %.1f | desenhos %u\n",
+                   (unsigned long long)g_frames.load(), Ms(last, tr), Ms(tr, tp), g_textureMs - s0[0], g_sigMs - s0[1], g_decodeMs - s0[2], g_uploadMs - s0[3], g_programMs, g_programs.size() - programs0, g_textures.size() - textures0, Ms(tp, now), frameDraws);
     if (abCycle && abOn) {  // por modo: replay+apresentação (só thread GL; não inclui espera pelo jogo)
       static int lastMode = -1; static double sum = 0; static int frames = 0; static Clock::time_point modeStart = now;
       static uint64_t cpuStart = 0;
