@@ -2173,7 +2173,7 @@ std::mutex g_clusterMx; std::condition_variable g_clusterCv; std::deque<std::fun
 uint64_t g_clIdxIn = 0, g_clIdxOut = 0;
 std::unordered_map<uint64_t, ClusterMesh> g_clusters;
 uint64_t g_clVertsIn = 0, g_clVertsDrawn = 0, g_clDraws = 0, g_clCalls = 0;
-float LodPixels() { static const float v = std::getenv("NIER_LOD_PX") ? float(std::atof(std::getenv("NIER_LOD_PX"))) : 1.0f; return v; }
+float LodPixels() { static const float v = std::getenv("NIER_LOD_PX") ? float(std::atof(std::getenv("NIER_LOD_PX"))) : 0.0f; return v; }
 bool MvpRows(const Cmd& c, const CullInfo& cull, const uint8_t* state, float m[4][4]) {
   size_t literals = c.vs->literals.size() / 4;
   for (int r = 0; r < 4; ++r) {
@@ -2218,7 +2218,7 @@ bool InputsComplete(const std::vector<buffers::Ref>& inputs, uint32_t n) {
   return true;
 }
 bool BuildCluster(ClusterJob& j) {
-  static const uint32_t kClusterVerts = std::getenv("NIER_CLUSTER_VERTS") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_VERTS"))) : 512;
+  static const uint32_t kClusterVerts = std::getenv("NIER_CLUSTER_VERTS") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_VERTS"))) : 384;
   const auto& idxBytes = j.indices->bytes;
   if (idxBytes.size() < size_t(j.indexCount) * 2) return false;
   const uint16_t* src = reinterpret_cast<const uint16_t*>(idxBytes.data());
@@ -2283,7 +2283,7 @@ bool BuildCluster(ClusterJob& j) {
       std::vector<uint32_t> out(tri.size()); float err = 0; size_t got = prev.size();
       if (LodPixels() > 0 && prev.size() >= 48) {
         const size_t target = std::max<size_t>(tri.size() >> l, 12) / 3 * 3;
-        got = scalars ? meshopt_simplifyWithAttributes(out.data(), tri.data(), tri.size(), lp.data(), nv, 12, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.3f, meshopt_SimplifyLockBorder, &err)
+        got = scalars ? meshopt_simplifyWithAttributes(out.data(), tri.data(), tri.size(), lp.data(), nv, 12, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.3f, meshopt_SimplifyLockBorder | meshopt_SimplifyPermissive, &err)
                       : meshopt_simplify(out.data(), tri.data(), tri.size(), lp.data(), nv, 12, target, 0.3f, meshopt_SimplifyLockBorder, &err);
       }
       cur.first[l] = uint32_t(lodIdx[l].size());
@@ -2386,7 +2386,7 @@ bool BuildIndexLod(IndexLodJob& j) {
     for (size_t c = 0; c < 4; ++c) {
       float lo = 1e30f, hi = -1e30f;
       for (size_t v = 0; v < j.vertexCount; ++v) { float f = a[v * 4 + c]; if (!std::isfinite(f)) return !j.idx.empty(); la[v * size_t(scalars) + s * 4 + c] = f; lo = std::min(lo, f); hi = std::max(hi, f); }
-      weights[s * 4 + c] = hi - lo > 1e-6f ? 0.01f / std::max(hi - lo, 0.05f) : 0.0f;
+      weights[s * 4 + c] = hi - lo > 1e-6f ? 0.04f / std::max(hi - lo, 0.05f) : 0.0f;
     }
   }
   const float scale = meshopt_simplifyScale(pos.data(), j.vertexCount, 16);
@@ -2395,8 +2395,8 @@ bool BuildIndexLod(IndexLodJob& j) {
   for (int l = 1; l < kLods; ++l) {
     std::vector<uint32_t> out(list.size()); float err = 0;
     const size_t target = std::max<size_t>(list.size() >> l, 36) / 3 * 3;
-    size_t got = scalars ? meshopt_simplifyWithAttributes(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.1f, 0, &err)
-                         : meshopt_simplify(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, target, 0.1f, 0, &err);
+    size_t got = scalars ? meshopt_simplifyWithAttributes(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.1f, meshopt_SimplifyPermissive, &err)
+                         : meshopt_simplify(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, target, 0.1f, meshopt_SimplifyPermissive, &err);
     if (!got || got * 10 > last * 9) { j.first[l] = j.first[l - 1]; j.count[l] = j.count[l - 1]; j.error[l] = j.error[l - 1]; continue; }
     out.resize(got); last = got;
     meshopt_optimizeVertexCache(out.data(), out.data(), got, j.vertexCount);
@@ -2502,11 +2502,11 @@ void TrimClusters() {
 uint64_t g_clWhy[8] = {}; std::map<uint64_t, uint64_t> g_clNoMvp;  // recusas: 0 classe/up, 1 tira, 2 sem MVP, 3 pequeno, 4 IB não residente, 5 VB não residente, 6 sem malha
 bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
   if (!ClusterOn()) return false;
-  static const uint32_t classes = std::getenv("NIER_CLUSTER_CLASSES") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_CLASSES"))) : 0x1Fu;
+  static const uint32_t classes = std::getenv("NIER_CLUSTER_CLASSES") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_CLASSES"))) : 1u;
   if (c.up || !(classes & (1u << g_drawClassCurrent))) { ++g_clWhy[0]; return false; }
   if (c.mode != GL_TRIANGLES && c.mode != GL_TRIANGLE_STRIP) { ++g_clWhy[1]; return false; }
   if (!p.cull.ok) { ++g_clWhy[2]; if (DiagOsso()) { g_clNoMvp[c.vs->key] += c.vertexCount; } return false; }
-  static const uint32_t minIdx = std::getenv("NIER_CLUSTER_MIN") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_MIN"))) : 900;
+  static const uint32_t minIdx = std::getenv("NIER_CLUSTER_MIN") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_MIN"))) : 3000;
   if (c.indexCount < minIdx) { ++g_clWhy[3]; return false; }
   if (!c.residentIndices || !c.indexData) { ++g_clWhy[4]; return false; }
   for (uint32_t i = 0; i < c.inputCount; ++i) if (!(c.residentInputs & (1u << i)) || !c.vertexData[i] || g_transientUsed[i] || g_drawRemap[i]) { ++g_clWhy[5]; return false; }
