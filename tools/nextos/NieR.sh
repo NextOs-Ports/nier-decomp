@@ -12,7 +12,7 @@ export LD_LIBRARY_PATH="$dir:/usr/lib/nextos-vulkan-s4"
 export VK_DRIVER_FILES=/usr/lib/nextos-vulkan-s4/icd.d/nextos-mali.json
 export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 # O PulseAudio guarda o volume do NieR separado dos demais ports ReXGlue.
-export PULSE_PROP="${PULSE_PROP:+$PULSE_PROP }module-stream-restore.id=sink-input-by-application-id:nier-x360"
+export PULSE_PROP="${PULSE_PROP:+$PULSE_PROP }module-stream-restore.id=sink-input-by-application-id:nier-x360-estereo"
 export NIER_AUDIO_PACKET_US=5000 NIER_AUDIO_MIX_NICE=-10
 export NIER_RING_BACKOFF=1 NIER_PRESENT_MAX_VBLANKS=2
 export NIER_NO_FOG="${NIER_NO_FOG:-1}"
@@ -23,6 +23,11 @@ unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_
 export SDL_VIDEO_DRIVER=offscreen
 # FPS (29/11): sem montar os pacotes de GPU originais; leves e urgentes (áudio, Main) na frente, depois a lógica e o desenho.
 export NIER_BYPASS_PM4=1 NIER_GAME_NICE=-10 NIER_DRAW_NICE=-6 NIER_LIGHT_NICE=-16 NIER_AUDIO_MIX_NICE=-12 NIER_RENDER_AHEAD=1 NXGL_BUFFERS=4
+# Movimento: passo de tempo suave (a soma continua o tempo real) e sombra em todo quadro (a máscara é de tela: alternada, tremia no personagem).
+export NIER_DT_SMOOTH=1 NIER_SHADOW_RATE=1
+# Som: estéreo em float com o dobro do volume e limitador (audio_gain.c), só no processo do jogo.
+export NIER_AUDIO_GAIN=2
+audio="$dir/libnier-audio.so"; [ -f "$audio" ] || audio=
 [ -f "$dir/diag.env" ] && . "$dir/diag.env"  # diagnóstico opcional (captura de tela); ausente no uso normal
 # Governador "performance" só durante o jogo: o schedutil roda em tempo real e tomava a vez da lógica. O valor lido na
 # entrada volta em qualquer saída (fim normal, erro ou sinal do menu).
@@ -32,7 +37,7 @@ volta() { [ -n "$old" ] && echo "$old" > "$gov" 2>/dev/null; }
 trap 'volta' EXIT
 trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT HUP
 [ -n "$old" ] && echo performance > "$gov" 2>/dev/null
-./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
+LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD${audio:+:}}$audio" ./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
   --headless --log_file="$dir/logs/runtime.log" --log_level=info > "$dir/logs/console.log" 2>&1 &
 pid=$!
 wait "$pid"

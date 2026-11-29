@@ -4,17 +4,23 @@
 #include <rex/hook.h>
 #include <rex/ppc/func.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #if defined(__linux__)
 #include <ctime>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 REX_EXTERN(__imp__sub_824B5F80);
 REX_EXTERN(__imp__sub_824F4520);
 extern "C" void nier_native_sub_824B5F80(PPCContext &, uint8_t *) __attribute__((weak));
 extern "C" void nier_native_sub_824F4520(PPCContext &, uint8_t *) __attribute__((weak));
+
+// Papel da thread para thread_policy.cpp: quem mixa o som.
+std::atomic<int> nier_mixer_tid{0};
 
 namespace {
 #if defined(__linux__)
@@ -48,6 +54,7 @@ void paceOutput() {
 }
 void configureMixer() {
     static thread_local const bool configured = [] {
+        nier_mixer_tid = int(syscall(SYS_gettid));
         const int requested = setting("NIER_AUDIO_MIX_NICE", -12, 0);
         if (requested && getpriority(PRIO_PROCESS, 0) > requested)
             setpriority(PRIO_PROCESS, 0, requested);

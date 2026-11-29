@@ -7,6 +7,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+extern std::atomic<int> nier_mixer_tid;  // audio_clock.cpp
+__attribute__((weak)) std::atomic<int> nier_draw_tids[4];  // renderer.cpp: as threads de desenho, com prioridade própria
 namespace {
 int Setting(const char* n, int d) { const char* v = std::getenv(n); return v && *v ? std::atoi(v) : d; }
 bool Read(int tid, std::string& name, unsigned long long& cpu) {
@@ -29,55 +32,50 @@ bool Read(int tid, std::string& name, unsigned long long& cpu) {
 }
 struct Policy {
   Policy() {
-    const int rt = Setting("NIER_GAME_RT", 0), game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0), light = Setting("NIER_LIGHT_NICE", 0);
-    if (!game && !draw && !core && !rt) return;
+    const int game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0), light = Setting("NIER_LIGHT_NICE", 0);
+    if (!game && !draw && !core) return;
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
-      std::map<int, unsigned long long> last; std::map<int, int> votes; int gameTid = 0, rtTid = 0; std::map<int, int> given;
+      std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0;
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(2));
-        std::vector<std::pair<unsigned long long, int>> top; std::vector<int> all;
+        const int mixer = nier_mixer_tid.load(); int top = 0; unsigned long long topCpu = 0, logicCpu = 0;
+        auto give = [&](int t, int n) { if ((!given.count(t) || given[t] != n) && !setpriority(PRIO_PROCESS, id_t(t), n)) given[t] = n; };
+        std::vector<int> all;
         if (DIR* d = opendir("/proc/self/task")) {
           while (dirent* e = readdir(d)) {
             const int tid = std::atoi(e->d_name); std::string name; unsigned long long cpu = 0;
             if (!tid || !Read(tid, name, cpu)) continue;
             all.push_back(tid);
             auto it = last.find(tid); const bool known = it != last.end(); const unsigned long long delta = known ? cpu - it->second : 0; last[tid] = cpu;
-            // Quem já pediu prioridade própria (mixagem de áudio) fica como está e não entra na disputa.
-            if (!given.count(tid) && tid != rtTid && getpriority(PRIO_PROCESS, id_t(tid)) != 0) continue;
-            // Leves e urgentes (cadeia de áudio, entrada, Main, vsync: < 15 % de um núcleo) passam na frente das pesadas:
-            // sem isso o desenho com prioridade atrasava a entrega de som (224 cortes em 22 s na vila).
+            // A mixagem (papel certo, vem do gancho) nunca disputa o posto de lógica: antes as duas trocavam de lugar.
+            if (tid == mixer) { if (light) give(tid, light); continue; }
+            if (std::find(std::begin(nier_draw_tids), std::end(nier_draw_tids), tid) != std::end(nier_draw_tids)) { if (tid == logic) logic = 0; continue; }
+            // Quem já pediu prioridade própria (desenho, render) fica como está.
+            if (!given.count(tid) && getpriority(PRIO_PROCESS, id_t(tid)) != 0) continue;
+            if (known && name.rfind("XThread", 0) == 0) { if (tid == logic) logicCpu = delta; else if (delta > topCpu) { topCpu = delta; top = tid; } }
+            if (tid == logic) continue;
             const bool urgent = name.rfind("XThread", 0) == 0 || name.rfind("Audio", 0) == 0 || name.rfind("SDLAudio", 0) == 0 || name.rfind("Pulse", 0) == 0 || name.rfind("Main XThread", 0) == 0 || name.rfind("GPU VSync", 0) == 0;
-            if (light && urgent && known && delta <= 30 && tid != gameTid && (!given.count(tid) || given[tid] == light)) {
-              if (!given.count(tid) && !setpriority(PRIO_PROCESS, id_t(tid), light)) given[tid] = light;
-              if (delta <= 30) continue;
-            }
-            if (name.rfind("XThread", 0) == 0 && delta > 40) top.push_back({delta, tid});  // > 20 % de um núcleo
+            if (!light || !urgent || !known) continue;
+            if (delta <= 30) give(tid, light);          // leve (< 15 % de um núcleo): passa na frente
+            else if (delta > 60 && given.count(tid)) give(tid, 0);  // ficou pesada: volta ao normal
           }
           closedir(d);
         }
-        std::sort(top.rbegin(), top.rend());
-        if (top.empty()) continue;
-        for (auto& [t, v] : votes) v = std::max(0, v - 1);
-        if ((votes[top[0].second] += 2) < 4) continue;  // estável por alguns segundos
-        if (gameTid && top[0].second != gameTid) { unsigned long long mine = 0; for (auto& t : top) if (t.second == gameTid) mine = t.first; if (top[0].first * 2 < mine * 3) { top.erase(std::find_if(top.begin(), top.end(), [&](auto& t) { return t.second == gameTid; })); top.insert(top.begin(), {mine, gameTid}); } }
-        const int tid = top[0].second;
-        auto give = [&](int t, int n) { if (n && (!given.count(t) || given[t] != n)) { if (!setpriority(PRIO_PROCESS, id_t(t), n)) given[t] = n; } };
-        if (tid != gameTid) {
-          if (gameTid) give(gameTid, -1);
-          gameTid = tid; std::fprintf(stderr, "[nier-prioridade] lógica do jogo: thread %d (%llu/200 ticks)\n", tid, top[0].first);
-        }
-        give(tid, game);
-        if (rt && rtTid != tid) {  // a menos urgente das de tempo real: só o áudio e o kernel passam na frente
-          sched_param none{}, one{}; one.sched_priority = 1;
-          if (rtTid) sched_setscheduler(rtTid, SCHED_OTHER, &none);
-          if (!sched_setscheduler(tid, SCHED_FIFO, &one)) rtTid = tid;
-        }
-        if (core) {
+        // A lógica é a mais pesada (> 50 % de um núcleo, 1,5x a atual) por três janelas; quem sai volta ao normal (0).
+        if (game && top && topCpu > 100 && topCpu * 2 > logicCpu * 3) {
+          wins = top == rival ? wins + 1 : 1; rival = top;
+          if (wins >= (logic ? 4 : 2)) {
+            if (logic) give(logic, 0);
+            give(top, game); logic = top; wins = 0;
+            std::fprintf(stderr, "[nier-prioridade] lógica: thread %d (%llu/200), mixagem: thread %d\n", top, topCpu, mixer);
+          }
+        } else wins = 0;
+        if (logic && core) {
           cpu_set_t others, mine; CPU_ZERO(&others); CPU_ZERO(&mine);
           for (int c = 0; c < 3; ++c) CPU_SET(c, &others);
           CPU_SET(3, &mine);
-          for (int t : all) sched_setaffinity(t, sizeof(cpu_set_t), t == tid ? &mine : &others);
+          for (int t : all) sched_setaffinity(t, sizeof(cpu_set_t), t == logic ? &mine : &others);
         }
       }
     }).detach();

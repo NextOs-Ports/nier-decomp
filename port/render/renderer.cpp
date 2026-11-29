@@ -57,6 +57,7 @@
 #include <unordered_map>
 #include <vector>
 
+__attribute__((weak)) std::atomic<int> nier_draw_tids[4];  // lido por thread_policy.cpp
 namespace nier::render {
 namespace {
 using namespace std::string_literals;
@@ -4108,7 +4109,11 @@ void RenderInitGl() {
 }
 void DrawThreadPriority() {
   static const int nice = std::getenv("NIER_DRAW_NICE") ? std::atoi(std::getenv("NIER_DRAW_NICE")) : 0;
-  if (nice) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), nice);
+  if (!nice) return;
+  const int tid = int(syscall(SYS_gettid));
+  setpriority(PRIO_PROCESS, id_t(tid), nice);
+  static std::atomic<unsigned> n{0};
+  nier_draw_tids[n++ % 4] = tid;  // thread_policy.cpp não mexe em quem desenha
 }
 void RenderThread() {
   DrawThreadPriority();

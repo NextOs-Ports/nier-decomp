@@ -1,5 +1,6 @@
-// Observers preserve the translated routines and never change guest timing.
+// Observa o relógio do jogo e, com NIER_DT_SMOOTH=1, suaviza o passo sem mudar a soma (tempo real).
 #include "generated/default/nier_pch.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -8,7 +9,28 @@
 
 extern "C" void __imp__sub_82596750(PPCContext&, uint8_t*);
 extern "C" void __imp__sub_8257AB30(PPCContext&, uint8_t*);
+extern "C" void __imp__sub_825611A0(PPCContext&, uint8_t*);
 namespace {
+thread_local uint32_t t_clock = 0; // relógio sendo atualizado por esta thread
+
+// O passo do jogo era o intervalo cru entre quadros (30-90 ms alternando a 20 qps) e o personagem andava aos pulos.
+// Aqui o relógio lido avança pela média recente e devolve a diferença aos poucos: a soma continua sendo o tempo
+// real, sempre atrás dele (10 ms em média) e nunca à frente. Carregamento ou troca de cena passa sem filtro.
+uint64_t smoothTicks(uint64_t previous, uint64_t now) {
+    constexpr double kMs = 50000.0; // ticks do guest por ms
+    static double average = 0;
+    static uint64_t lastOut = 0, lastNow = 0;
+    const double lag = double(int64_t(now - previous)) / kMs, raw = double(int64_t(now - lastNow)) / kMs;
+    const bool follow = previous == lastOut && lastOut && raw > 0 && raw < 150 && lag > 0 && lag < 250;
+    lastNow = now;
+    if (!follow) {
+        average = 0;
+        return lastOut = now;
+    }
+    average = average ? average + .1 * (raw - average) : raw;
+    const double step = std::clamp(average + .12 * (lag - average - 10), average * .7, average * 1.4);
+    return lastOut = previous + uint64_t(std::min(step, lag) * kMs);
+}
 bool enabled() {
     static const bool value = std::getenv("NIER_TIMING_PROBE") != nullptr;
     return value;
@@ -23,7 +45,14 @@ std::unordered_map<uint32_t, Sample> samples;
 }
 extern "C" void sub_82596750(PPCContext& ctx, uint8_t* base) {
     const auto object = ctx.r3.u32;
+#if defined(__linux__)
+    static const bool smooth = std::getenv("NIER_DT_SMOOTH") && std::atoi(std::getenv("NIER_DT_SMOOTH"));
+    if (object == 0x85F505E0) {
+        t_clock = smooth ? object : 0;
+    }
+#endif
     __imp__sub_82596750(ctx, base);
+    t_clock = 0;
     if (!enabled()) return;
     const auto now = std::chrono::steady_clock::now();
     PPCRegister value{};
@@ -37,6 +66,15 @@ extern "C" void sub_82596750(PPCContext& ctx, uint8_t* base) {
         std::fprintf(stderr, "NIER_TIMING object=%08x samples=%u dt=%.9f sum=%.6f wall=%.6f\n",
                      object, sample.count, value.f32, sample.sum,
                      std::chrono::duration<double>(now-sample.start).count());
+    }
+}
+extern "C" void sub_825611A0(PPCContext& ctx, uint8_t* base) {
+    const uint32_t out = ctx.r3.u32;
+    __imp__sub_825611A0(ctx, base);
+    if (const uint32_t clock = t_clock) {
+        t_clock = 0; // só a primeira leitura, a do próprio relógio
+        const uint64_t value = smoothTicks(REX_LOAD_U64(clock + 80), REX_LOAD_U64(out));
+        REX_STORE_U64(out, value);
     }
 }
 extern "C" void sub_8257AB30(PPCContext& ctx, uint8_t* base) {
