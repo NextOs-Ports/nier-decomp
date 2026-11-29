@@ -254,6 +254,17 @@ inline bool DecodeLevel0(Reader read, const TextureFetch& t, std::vector<uint8_t
   return DecodeLevelAt(read, t, x, y, out);
 }
 
+// CTX1 has two variable channels. Retain the original quantized red and green;
+// an RG8 image supplies the same zero blue and unit alpha for an identity view.
+inline void PackCtx1RG(std::vector<uint8_t>& pixels) {
+  const size_t count = pixels.size() / 4;
+  for (size_t i = 0; i < count; ++i) {
+    pixels[2*i] = pixels[4*i];
+    pixels[2*i+1] = pixels[4*i+1];
+  }
+  pixels.resize(2*count);
+}
+
 struct MipRegion {
   TextureFetch fetch;
   uint32_t x, y, bytes;
@@ -269,7 +280,7 @@ struct MipPixels {
 inline unsigned SquareBcMips(const TextureFetch& t, MipRegion (&levels)[13]) {
   if (!t.mipBase || !t.maxMip || t.minMip || !t.tiled || t.dimension != 1 ||
       t.width != t.height || (t.width & (t.width - 1)) || t.width < 32 ||
-      (t.format != kDXT1 && t.format != kDXT3 && t.format != kDXT5)) return 0;
+      (t.format != kDXT1 && t.format != kDXT3 && t.format != kDXT5 && t.format != kCTX1)) return 0;
   uint64_t address = t.mipBase;
   unsigned packedIndex = 0;
   unsigned n = 0;

@@ -581,7 +581,23 @@ int main(int argc, char** argv) {
           std::memcpy(s.data() + (address - kScratch), &value, 4);
         };
         const uint32_t object = kScratch + 0x10000, data = object + 0x1000;
-        if (fixture == "priority_factory") {
+        if (fixture == "occupancy_level") {
+          in.r3.u64=object;
+          const unsigned terminal=spec.at("terminal").lo;
+          in.r4.u64=i%9 ? rng()%terminal : terminal;
+          in.r5.u64=rng()%256;
+          in.r6.u64=in.r5.u32+1+rng()%256;
+          if (i%4<2) std::memset(s.data()+object-kScratch,i%4 ? 0xff : 0,32768);
+        } else if (fixture == "word_search") {
+          in.r3.u64=data; in.r4.u64=rng()%3; in.r5.u64=rng()%65;
+          in.r6.u64=in.r5.u32+rng()%(65-in.r5.u32);
+          put(data,uint32_t(rng())); put(data+4,uint32_t(rng()));
+        } else if (fixture == "collision_xyz") {
+          in.r3.u64=object; in.r4.u64=data; in.r5.u64=data+512;
+          const uint32_t mesh=object+64, src=data+2048+(i%4), dst=i%4 ? data+4096+i%4 : src+4;
+          put(object+16,mesh); put(data+4,i%65);
+          put(mesh+156,(i%4)<<16); put(mesh+140,src); put(mesh+24,dst);
+        } else if (fixture == "priority_factory") {
           in.r3.u64 = object;
           const uint32_t child = kScratch + 64, queued = kScratch + 128;
           put(object + 20, i % 3 ? child : 0);

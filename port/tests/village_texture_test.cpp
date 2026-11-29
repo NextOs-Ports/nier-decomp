@@ -57,5 +57,15 @@ int main() {
     if (decoded[i][0] != expected[index][0] || decoded[i][1] != expected[index][1] ||
         decoded[i][2] != 0 || decoded[i][3] != 255) return 10;
   }
+  std::vector<uint8_t> normal;
+  for (const auto& texel : decoded) normal.insert(normal.end(),texel,texel+4);
+  xenos::PackCtx1RG(normal);
+  if (normal.size()!=32) return 11;
+  for (unsigned i=0; i<16; ++i)
+    for (unsigned c=0; c<2; ++c) if (normal[2*i+c]!=decoded[i][c]) return 12;
+  t.format=xenos::kCTX1; t.mipBase=0x200000; t.maxMip=9;
+  if (xenos::SquareBcMips(t,m)!=9) return 13;
+  for (unsigned i=0; i<9; ++i)
+    if (m[i].fetch.base!=t.mipBase+offsets[i] || m[i].x!=xs[i] || m[i].y!=ys[i]) return 14;
   std::puts("PASS square BC mip addresses, packed tail, native RGB10/RGBA16, alpha and CTX1 endpoint channels");
 }

@@ -503,6 +503,7 @@ bool ConvertUpload(GLenum format, GLenum type, uint32_t w, uint32_t h, const voi
   else if (format == GL_RGB && type == GL_UNSIGNED_BYTE) { vf = VK_FORMAT_R8G8B8A8_UNORM; srcBpp = 3; }
   else if (format == GL_LUMINANCE && type == GL_UNSIGNED_SHORT) { vf = VK_FORMAT_R16_UNORM; srcBpp = 2; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE}; }  // tabelas 1D de 16 bits
   else if (format == GL_LUMINANCE) { vf = VK_FORMAT_R8_UNORM; srcBpp = 1; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE}; }
+  else if (format == GL_RG_EXT && type == GL_UNSIGNED_BYTE) { vf = VK_FORMAT_R8G8_UNORM; srcBpp = 2; }
   else if (format == GL_LUMINANCE_ALPHA) { vf = VK_FORMAT_R8G8_UNORM; srcBpp = 2; swz = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G}; }
   else if (format == GL_ALPHA) { vf = VK_FORMAT_R8_UNORM; srcBpp = 1; swz = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R}; }
   else { std::fprintf(stderr, "[nxgl] formato de textura sem suporte 0x%x/0x%x\n", format, type); return false; }
@@ -1705,6 +1706,18 @@ namespace nxgl {
 void SetCoverageTag(int tag) { g_covTag = int16_t(tag >= 0 && tag < 16 ? tag : -1); }
 int64_t Coverage(int tag) { return tag >= 0 && tag < 16 ? g_coverage[tag] : -1; }
 void SetSwapInterval(int vblanks) { nxgl::display::SetInterval(vblanks); }
+bool SupportsNormalRG8() {
+  if (!V.ready) return false;
+  static const bool available = [] {
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(V.phys, VK_FORMAT_R8G8_UNORM, &props);
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    return (props.optimalTilingFeatures & required) == required;
+  }();
+  return available;
+}
 bool UploadLinearRgb(GLuint texture, unsigned width, unsigned height, std::vector<uint8_t>& rgba, bool mips, const std::vector<nier::xenos::MipPixels>& authored) {
   if (!V.ready || rgba.size() != size_t(width) * height * 4) return false;
   auto supported = [](VkFormat fmt) {

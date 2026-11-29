@@ -97,6 +97,7 @@ uint32_t PhysicalOf(uint32_t address) {
 }
 // C1-K1 banco de replay: páginas de 4 KB da memória física lidas pela thread GL durante o quadro gravado
 thread_local std::set<uint32_t>* t_recPages = nullptr;
+std::vector<bool> g_replayPages;
 const uint8_t* Physical(uint32_t address, uint32_t size) {
   address = PhysicalOf(address);
   if (t_recPages && size && uint64_t(address) + size <= 0x20000000ull) for (uint32_t pg = address >> 12; pg <= (address + size - 1) >> 12; ++pg) t_recPages->insert(pg);
@@ -716,8 +717,22 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   uint64_t sig = Signature(t.base, span, t.format == xenos::k8 && tex.uploads >= 2);
   xenos::MipRegion mipRegions[13];
   static const bool authoredMips = std::getenv("NIER_GENERATED_MIPS") == nullptr;
-  const unsigned mipCount = (authoredMips && g_config.mipmaps && filters < 64 && ((filters >> 4) & 3) != 2)
+  static const bool normalMips = !std::getenv("NIER_GENERATED_NORMAL_MIPS");
+  unsigned mipCount = (authoredMips && (t.format != xenos::kCTX1 || normalMips) && g_config.mipmaps && filters < 64 && ((filters >> 4) & 3) != 2)
       ? xenos::SquareBcMips(t, mipRegions) : 0;
+  if (t.format == xenos::kCTX1 && !g_replayPages.empty()) {
+    for (unsigned i = 0; i < mipCount; ++i) {
+      const auto& region = mipRegions[i];
+      const uint64_t start = PhysicalOf(region.fetch.base), end = start + region.bytes;
+      if (end > 0x20000000ull ||
+          std::find(g_replayPages.begin() + (start >> 12),
+                    g_replayPages.begin() + ((end + 4095) >> 12), false)
+              != g_replayPages.begin() + ((end + 4095) >> 12)) {
+        mipCount = 0;
+        break;
+      }
+    }
+  }
   uint32_t previous = 0;
   for (unsigned level = 0; level < mipCount; ++level) {
     const auto& region = mipRegions[level];
@@ -814,6 +829,15 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   const uint8_t* upload = (la || lum) ? lumAlpha.data() : g_pixels.data();
   GLenum glFormat = lum ? GL_LUMINANCE : la ? GL_LUMINANCE_ALPHA : GL_RGBA, glType = GL_UNSIGNED_BYTE;
+#ifdef NIER_RENDER_VULKAN
+  static const bool useNormalRG = !std::getenv("NIER_RGBA_NORMALS");
+  const bool compactNormal = useNormalRG && t.format == xenos::kCTX1 && t.swizzle == 0x688 && nxgl::SupportsNormalRG8();
+  if (compactNormal) {
+    xenos::PackCtx1RG(g_pixels);
+    upload = g_pixels.data();
+    glFormat = GL_RG_EXT;
+  }
+#endif
   // C1-J2 NIER_TEX565=1: textura opaca (alpha 255 em todos os texels) vai como RGB565 — metade da banda de amostragem
   // na Mali-450 (DXT1 decodificado ocupava 4x a banda original em RGBA8).
   static bool tex565 = std::getenv("NIER_TEX565") && std::atoi(std::getenv("NIER_TEX565")) != 0;
@@ -840,6 +864,16 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
       break;
     }
   }
+#ifdef NIER_RENDER_VULKAN
+  if (compactNormal) {
+    for (auto& level : authored) xenos::PackCtx1RG(level.rgba);
+    static bool reported = false;
+    if (!reported && !authored.empty()) {
+      reported = true;
+      std::fprintf(stderr,"[nier-normal] CTX1 %ux%u RG8, %zu níveis do jogo\n", t.width,t.height,authored.size());
+    }
+  }
+#endif
   if (!authored.empty() && std::getenv("NIER_TEXTURE_TRACE")) {
     static unsigned reported = 0;
     if (reported++ < 8) std::fprintf(stderr, "[nier-mips] %ux%u fmt=%u mipBase=%08X levels=%zu\n",
@@ -857,10 +891,14 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
     if (authored.empty()) {
       if (mip) glGenerateMipmap(GL_TEXTURE_2D);
     } else {
+      GLenum levelFormat = GL_RGBA;
+#ifdef NIER_RENDER_VULKAN
+      if (compactNormal) levelFormat = GL_RG_EXT;
+#endif
       for (size_t i = 0; i < authored.size(); ++i) {
         const auto& m = authored[i];
-        glTexImage2D(GL_TEXTURE_2D, GLint(i + 1), GL_RGBA, m.width, m.height, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, m.rgba.data());
+        glTexImage2D(GL_TEXTURE_2D, GLint(i + 1), GLint(levelFormat), m.width, m.height, 0,
+                     levelFormat, GL_UNSIGNED_BYTE, m.rgba.data());
       }
     }
   }
@@ -3352,7 +3390,13 @@ bool LoadFrameDump(const char* path, Frame& frame) {
     frame.skinJobs.push_back(j);
   }
   uint64_t np = r.pod<uint64_t>();
-  for (uint64_t k = 0; k < np && r.ok; ++k) { uint32_t pg = r.pod<uint32_t>(); r.raw(g_mem.physicalBase + (size_t(pg) << 12), 4096); }
+  g_replayPages.assign(0x20000000u >> 12, false);
+  for (uint64_t k = 0; k < np && r.ok; ++k) {
+    const uint32_t pg = r.pod<uint32_t>();
+    if (pg >= g_replayPages.size()) return false;
+    g_replayPages[pg] = true;
+    r.raw(g_mem.physicalBase + (size_t(pg) << 12), 4096);
+  }
   std::fprintf(stderr, "[nier-bench] dump %s: %zu comandos, %zu shaders, %zu buffers, %zu jobs, %llu páginas, interno %dx%d%s\n", path, frame.cmds.size(), shaders.size(), payloads.size(), frame.skinJobs.size(), (unsigned long long)np, g_config.renderWidth, g_config.renderHeight, r.ok ? "" : " (TRUNCADO)");
   return r.ok;
 }

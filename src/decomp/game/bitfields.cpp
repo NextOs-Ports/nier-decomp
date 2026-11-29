@@ -1,3 +1,4 @@
+#include <bit>
 // Testes de campo de bits ("todos ligados" ou "todos desligados"), reconstruídos do NieR.
 // Campo = bits [lo, hi) do valor em r3. Devolve 1 se o campo inteiro for igual a `on`.
 #include <nier/decomp.h>
@@ -47,3 +48,33 @@ NIER_DECOMP(sub_82117890) {
   ctx.r3.u64 = ((ld64(base, ctx.r3.u32) & mask) ^ want) == 0 ? 1 : 0;
 }
 NIER_VERIFY_SPEC(sub_82117890, 0x82117890, "r3=ptr:8 r4=range:0..1 r5=range:0..64 r6=range:0..64");
+
+namespace {
+uint64_t rangeMask(uint32_t lo, uint32_t hi) {
+    return lo==hi ? 0 : sld(srd(~0ull,64u+lo-hi),lo);
+}
+// A normal word search is a single mask and a count of leading/trailing
+// zeros. Preserve the guest shift semantics for endpoints outside a word.
+void findInWord(PPCContext& ctx, const uint8_t* base, bool last) {
+    const uint64_t bits=ld64(base,ctx.r3.u32);
+    const uint64_t matching=ctx.r4.u8 ? bits : ~bits;
+    uint64_t lo=ctx.r5.u64, hi=ctx.r6.u64;
+    const uint64_t candidates=matching & rangeMask(uint32_t(lo),uint32_t(hi));
+    if (!candidates) { ctx.r3.s64=-1; return; }
+    if (lo<=hi && hi<=64) {
+        ctx.r3.u64=last ? 63u-std::countl_zero(candidates) : std::countr_zero(candidates);
+        return;
+    }
+    while (uint32_t(hi-lo)>1) {
+        const uint32_t mid=uint32_t(hi+lo)>>1;
+        const bool hit=matching & (last ? rangeMask(mid,uint32_t(hi)) : rangeMask(uint32_t(lo),mid));
+        if (last==hit) lo=mid;
+        else hi=mid;
+    }
+    ctx.r3.u64=lo;
+}
+}
+NIER_DECOMP(sub_82118090) { findInWord(ctx,base,false); }
+NIER_VERIFY_SPEC(sub_82118090,0x82118090,"fixture=word_search");
+NIER_DECOMP(sub_82118190) { findInWord(ctx,base,true); }
+NIER_VERIFY_SPEC(sub_82118190,0x82118190,"fixture=word_search");
