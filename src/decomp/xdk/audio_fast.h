@@ -13,7 +13,8 @@
 namespace nier::audio_fast {
 inline bool on() {
 #ifdef NIER_VERIFY
-    return false;
+    static const bool v = std::getenv("NIER_AUDIO_FAST") && std::atoi(std::getenv("NIER_AUDIO_FAST")) != 0;  // só no diagnóstico
+    return v;
 #else
     static const bool v = !std::getenv("NIER_AUDIO_FAST") || std::atoi(std::getenv("NIER_AUDIO_FAST")) != 0;
     return v;

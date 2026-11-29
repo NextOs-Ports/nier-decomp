@@ -424,6 +424,14 @@ std::string diff(const State& a, const State& b, int callargs) {
         std::memcpy(&a32, &x[w], 4); std::memcpy(&b32, &y[w], 4);
         if (is_nan32(a32) && is_nan32(b32)) { i = w + 3; continue; }
       }
+      // Só para diagnóstico dos núcleos em float (NIER_AUDIO_FAST=1): NIER_VERIFY_TOL aceita diferença de arredondamento.
+      static const float tol = std::getenv("NIER_VERIFY_TOL") ? float(std::atof(std::getenv("NIER_VERIFY_TOL"))) : 0.0f;
+      if (tol > 0) {
+        const size_t w = i & ~size_t(3); uint32_t ua, ub; float fa, fb;
+        std::memcpy(&ua, &x[w], 4); std::memcpy(&ub, &y[w], 4); ua = __builtin_bswap32(ua); ub = __builtin_bswap32(ub);
+        std::memcpy(&fa, &ua, 4); std::memcpy(&fb, &ub, 4);
+        if (std::fabs(fa - fb) <= tol * std::max({std::fabs(fa), std::fabs(fb), 1.0f})) { i = w + 3; continue; }
+      }
       snprintf(buf, sizeof buf, "%s: byte 0x%08zx original %02x reconstruída %02x", n, g + i, x[i], y[i]); return buf; }
     return ""; };
   if (!(r = cmpmem("dados", a.scratch, b.scratch, kScratch, 0)).empty()) return r;
@@ -1264,6 +1272,14 @@ int main(int argc, char** argv) {
         for (unsigned j = 0; j < channels; ++j) {
           uint32_t dest = __builtin_bswap32(kScratch + 0x10000 + j * 4096);
           std::memcpy(s.data() + pointers + 4*j, &dest, sizeof(dest));
+        }
+        if (std::getenv("NIER_VERIFY_TOL")) {  // diagnóstico: filtro ADX real (estável) e histórico de amostra de 16 bits
+          auto w16 = [&](uint32_t at, int v) { s[at] = uint8_t(v >> 8); s[at + 1] = uint8_t(v); };
+          w16(state + 8, 7334); w16(state + 10, -3349);
+          for (unsigned j = 0; j < 8; ++j) for (unsigned k = 0; k < 2; ++k) {
+            float f = float(int(rng() % 65536) - 32768) / 32768.f; uint32_t u; std::memcpy(&u, &f, 4); u = __builtin_bswap32(u);
+            std::memcpy(s.data() + state + 44 + 8 * j + 4 * k, &u, 4);
+          }
         }
         for (unsigned j = 0; j < channels * blocks; ++j) {
           s[data + 18*j] &= 0x7f;

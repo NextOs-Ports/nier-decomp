@@ -127,7 +127,7 @@ int main() {
   std::printf("%ld casos, %ld diferentes (%ld só com sinal de NaN diferente, aceito); tempo amostra a amostra %.0f us, em bloco %.0f us (%.2fx)\n", cases, bad, nanCases, tRef, tBlk, tRef / tBlk);
 #ifdef NIER_REVERB_FAST
   // Caminho NEON: coeficientes estáveis (como os do jogo), 200 blocos de 128 amostras; erro máximo em LSB de 16 bits.
-  double worst = 0, tb = 0, tf = 0; long used = 0, fcases = 0;
+  long zeros = 0; double worst = 0, tb = 0, tf = 0; long used = 0, fcases = 0;
   for (int trial = 0; trial < 60; ++trial) {
     std::mt19937 rng(9000 + trial); std::uniform_real_distribution<float> u(-1, 1);
     for (uint32_t i = 0; i < 2048; i += 4) stf(A, ST + i, u(rng) * 0.5f);
@@ -135,22 +135,25 @@ int main() {
     auto mk = [&](uint32_t a, uint32_t size) { st32(A, a + 4, at); st32(A, a + 12, 4 + rng() % (size - 4)); st32(A, a + 16, rng() % size); st32(A, a + 20, size - 1); for (uint32_t i = 0; i < size; ++i) stf(A, at + 4 * i, u(rng) * 0.1f); at += 4 * size + 64; };
     mk(ST + 1828, 1024); for (uint32_t a : {1648u, 1684u, 1720u, 1756u, 1792u}) { mk(ST + a, 512); const float k = 0.3f + 0.3f * std::abs(u(rng)); stf(A, ST + 0 + a + 28, k); stf(A, ST + a + 32, 1); }
     for (int k = 0; k < 9; ++k) { const uint32_t s = ST + 28 + 180 * k; mk(s, 1024); stf(A, s + 116, 0.3f); stf(A, s + 120, 0.2f); stf(A, s + 124, 0.1f); stf(A, s + 52, 0.2f * u(rng)); stf(A, s + 56, 0.1f * u(rng)); stf(A, s + 40, 0.8f); stf(A, s + 28, 0.6f); }
+    if (trial % 6 == 0) { st32(A, ST + 28 + 12, 0); st32(A, ST + 1648 + 12, 0); }  // atraso zero: lê e grava a mesma posição
+    if (trial % 6 == 1) st32(A, ST + 1828 + 12, 1023);
     for (uint32_t c : consts) stf(A, c, 0.3f + 0.2f * u(rng));
     std::memcpy(B + ST, A + ST, 0x00800000); for (uint32_t c : consts) std::memcpy(B + c, A + c, 4);
     for (int blk = 0; blk < 200; ++blk) {
-      const uint32_t n = blk % 9 == 0 ? 126 : 128, o0 = OUT, o1 = OUT + OUTN, o2 = OUT + 2 * OUTN, o3 = trial % 5 ? OUT + 3 * OUTN : OUT;
+      const uint32_t n = blk % 9 == 0 ? 126 : blk % 5 == 0 ? 1 + rng() % 600 : 128, o0 = OUT, o1 = OUT + OUTN, o2 = OUT + 2 * OUTN, o3 = trial % 5 ? OUT + 3 * OUTN : OUT;
       for (uint32_t i = 0; i < n; ++i) { const float v = 0.5f * u(rng); stf(A, o0 + 4 * i, v); stf(B, o0 + 4 * i, v); }
       ++fcases; used += FastOk(B, ST, o0, o1, o2, o3, n);
       auto t0 = std::chrono::steady_clock::now(); Block(A, ST, o0, o1, o2, o3, n, trial & 1, 0.25);
       auto t1 = std::chrono::steady_clock::now(); Run(B, ST, o0, o1, o2, o3, n, trial & 1, 0.25);
       auto t2 = std::chrono::steady_clock::now();
       tb += std::chrono::duration<double, std::micro>(t1 - t0).count(); tf += std::chrono::duration<double, std::micro>(t2 - t1).count();
-      for (uint32_t o : {o0, o1, o2, o3}) for (uint32_t i = 0; i < n; ++i) worst = std::max(worst, std::abs(double(ldf(A, o + 4 * i)) - double(ldf(B, o + 4 * i))));
+      for (uint32_t o : {o0, o1, o2, o3}) for (uint32_t i = 0; i < n; ++i) { worst = std::max(worst, std::abs(double(ldf(A, o + 4 * i)) - double(ldf(B, o + 4 * i)))); if (ldf(B, o + 4 * i) == 0 && ldf(A, o + 4 * i) != 0) ++zeros; }
     }
     for (int k = 0; k < 9; ++k) if (ld32(A, ST + 44 + 180 * k) != ld32(B, ST + 44 + 180 * k)) { std::puts("índice de comb diferente"); ++bad; }
   }
   std::printf("NEON: erro máx %.5f LSB16 em %ld blocos (%ld pelo caminho rápido); bloco %.0f us, NEON %.0f us (%.2fx)\n", worst * 32768, fcases, used, tb, tf, tb / tf);
-  if (!(worst * 32768 <= 1) || used != fcases) ++bad;
+  std::printf("NEON: amostras zeradas a mais: %ld\n", zeros);
+  if (!(worst * 32768 <= 1) || used != fcases || zeros) ++bad;
 #endif
   return bad != 0;
 }
