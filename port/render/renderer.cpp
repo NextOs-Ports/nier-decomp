@@ -2282,6 +2282,7 @@ struct ClusterJob {
   std::vector<buffers::Ref> inputs; buffers::Ref indices;
   uint32_t vertexCount = 0, indexCount = 0; int posInput = 0; GLenum mode = 0; bool opaque = false;
   std::vector<std::vector<uint8_t>> vbo; std::vector<uint16_t> idx; std::vector<ClusterMesh::Cl> cl;
+  std::vector<uint32_t> order;  // vértice original de cada posição do VBO reordenado
   bool ok = false; std::atomic<bool> done{false};
 };
 std::mutex g_clusterMx; std::condition_variable g_clusterCv; std::deque<std::function<void()>> g_clusterQueue;
@@ -2328,8 +2329,76 @@ size_t WeldExact(std::vector<uint32_t>& list, const std::vector<buffers::Ref>& i
   }
   return unique;
 }
+// Resultado das simplificações guardado por CONTEÚDO (índices, vértices e parâmetros), na memória e em disco: a malha
+// que sai da tela e volta, ou a partida seguinte, não refaz o meshopt (na vila a thread de fundo gastava 7 % de um
+// núcleo e o nível reduzido demorava a aparecer no giro). NIER_LOD_CACHE=0 desliga, NIER_LOD_CACHE_VERIFY=1 refaz e
+// compara; arquivo em NIER_LOD_CACHE_FILE ou ao lado do cache de pipelines. Só a thread de fundo usa.
+struct LodCache {
+  static constexpr uint32_t kMagic = 0x3144434C, kVersion = 1, kMax = 24u << 20;
+  std::unordered_map<uint64_t, std::vector<uint8_t>> map;
+  std::string path; FILE* out = nullptr; size_t total = 0; uint64_t hits = 0, misses = 0; bool verify = false;
+  static bool On() { static const bool v = !std::getenv("NIER_LOD_CACHE") || std::atoi(std::getenv("NIER_LOD_CACHE")) != 0; return v; }
+  static LodCache& Get() { static LodCache* c = new LodCache; return *c; }
+  static uint64_t Mix(uint64_t h, const void* p, size_t n) {
+    const uint8_t* q = static_cast<const uint8_t*>(p);
+    for (; n >= 8; n -= 8, q += 8) { uint64_t w; std::memcpy(&w, q, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    uint64_t w = n; std::memcpy(reinterpret_cast<uint8_t*>(&w), q, n ? n : 0);
+    h = (h ^ w ^ (uint64_t(n) << 56)) * 0x9E3779B97F4A7C15ull; return h ^ (h >> 32);
+  }
+  static uint64_t MixInput(uint64_t h, const buffers::Ref& d) {
+    const uint64_t m[4] = {d->layout.bytes, d->bytes.size(), d->raw.size(), uint64_t(d->endian) << 32 | d->count};
+    h = Mix(h, m, sizeof m); h = Mix(h, d->bytes.data(), d->bytes.size()); return Mix(h, d->raw.data(), d->raw.size());
+  }
+  LodCache() {
+    verify = std::getenv("NIER_LOD_CACHE_VERIFY") != nullptr;
+    if (const char* f = std::getenv("NIER_LOD_CACHE_FILE")) path = f;
+    else if (const char* f = std::getenv("NXGL_PIPELINE_CACHE")) { path = f; const size_t cut = path.rfind('/'); path = (cut == std::string::npos ? std::string() : path.substr(0, cut + 1)) + "lods.bin"; }
+    if (path.empty()) return;
+    long good = 0; bool header = false;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+      uint32_t h[2];
+      if (std::fread(h, 4, 2, f) == 2 && h[0] == kMagic && h[1] == kVersion) {
+        header = true; good = 8;
+        struct { uint64_t key, sum; uint32_t size, pad; } r;
+        while (std::fread(&r, sizeof r, 1, f) == 1 && r.size <= kMax && total + r.size <= kMax) {
+          std::vector<uint8_t> v(r.size);
+          if (std::fread(v.data(), 1, r.size, f) != r.size || Mix(r.key, v.data(), v.size()) != r.sum) break;
+          total += r.size; good += long(sizeof r + r.size); map.emplace(r.key, std::move(v));
+        }
+      }
+      std::fclose(f);
+    }
+    out = std::fopen(path.c_str(), header ? "r+b" : "w+b");
+    if (!out) return;
+    if (header) { if (ftruncate(fileno(out), good)) {} std::fseek(out, good, SEEK_SET); }
+    else { const uint32_t h[2] = {kMagic, kVersion}; std::fwrite(h, 4, 2, out); }
+  }
+  const std::vector<uint8_t>* Find(uint64_t k) { auto it = map.find(k); if (it == map.end()) { ++misses; return nullptr; } ++hits; return &it->second; }
+  void Store(uint64_t k, std::vector<uint8_t> v) {
+    if (total + v.size() > kMax || map.count(k)) return;
+    if (out) { struct { uint64_t key, sum; uint32_t size, pad; } r{k, Mix(k, v.data(), v.size()), uint32_t(v.size()), 0}; std::fwrite(&r, sizeof r, 1, out); std::fwrite(v.data(), 1, v.size(), out); std::fflush(out); }
+    total += v.size(); map.emplace(k, std::move(v));
+  }
+};
+struct LodPack {  // serialização dos resultados
+  std::vector<uint8_t> b; const uint8_t* q = nullptr; const uint8_t* end = nullptr; bool bad = false;
+  template <class T> void Put(const T& v) { const size_t n = b.size(); b.resize(n + sizeof v); std::memcpy(&b[n], &v, sizeof v); }
+  template <class T> void PutV(const std::vector<T>& v) { Put(uint32_t(v.size())); const size_t n = b.size(); b.resize(n + v.size() * sizeof(T)); if (!v.empty()) std::memcpy(&b[n], v.data(), v.size() * sizeof(T)); }
+  template <class T> void Take(T& v) { if (size_t(end - q) < sizeof v) { bad = true; return; } std::memcpy(&v, q, sizeof v); q += sizeof v; }
+  template <class T> void TakeV(std::vector<T>& v) { uint32_t n = 0; Take(n); if (bad || size_t(end - q) / sizeof(T) < n) { bad = true; return; } v.resize(n); if (n) std::memcpy(v.data(), q, n * sizeof(T)); q += n * sizeof(T); }
+};
 bool InputsComplete(const std::vector<buffers::Ref>& inputs, uint32_t n) {
   for (const auto& d : inputs) if (!d || d->layout.bytes % 4 || d->bytes.size() < size_t(n) * d->layout.bytes) return false;
+  return true;
+}
+bool FillClusterVbo(ClusterJob& j) {
+  for (const auto& d : j.inputs) {
+    const size_t e = d->layout.bytes;
+    if (d->bytes.size() < size_t(j.vertexCount) * e) return false;
+    std::vector<uint8_t> tmp(j.order.size() * e);
+    for (size_t k = 0; k < j.order.size(); ++k) std::memcpy(&tmp[k * e], &d->bytes[size_t(j.order[k]) * e], e);
+    j.vbo.push_back(std::move(tmp));
+  }
   return true;
 }
 bool BuildCluster(ClusterJob& j) {
@@ -2434,14 +2503,42 @@ bool BuildCluster(ClusterJob& j) {
   uint32_t base[kLods];
   for (int l = 0; l < kLods; ++l) { base[l] = uint32_t(j.idx.size()); j.idx.insert(j.idx.end(), lodIdx[l].begin(), lodIdx[l].end()); }
   for (auto& k : j.cl) for (int l = 0; l < kLods; ++l) k.first[l] += base[l];
-  for (const auto& d : j.inputs) {
-    const size_t e = d->layout.bytes;
-    if (d->bytes.size() < size_t(j.vertexCount) * e) return false;
-    std::vector<uint8_t> tmp(order.size() * e);
-    for (size_t k = 0; k < order.size(); ++k) std::memcpy(&tmp[k * e], &d->bytes[size_t(order[k]) * e], e);
-    j.vbo.push_back(std::move(tmp));
+  j.order = std::move(order);
+  return FillClusterVbo(j);
+}
+// Com o cache: na falta, monta e guarda; no acerto, só refaz os VBOs reordenados.
+bool BuildClusterCached(ClusterJob& j) {
+  if (!LodCache::On()) return BuildCluster(j);
+  auto& cache = LodCache::Get();
+  static const uint32_t verts = std::getenv("NIER_CLUSTER_VERTS") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_VERTS"))) : 384;
+  const uint64_t head[] = {1, verts, uint64_t(LodPixels() > 0), j.vertexCount, j.indexCount, uint64_t(j.posInput), j.mode, j.opaque, uint64_t(kLods), j.inputs.size()};
+  uint64_t key = LodCache::Mix(0xCBF29CE484222325ull, head, sizeof head);
+  for (const auto& d : j.inputs) { if (!d) return BuildCluster(j); key = LodCache::MixInput(key, d); }
+  key = LodCache::Mix(key, j.indices->bytes.data(), j.indices->bytes.size());
+  auto pack = [](const ClusterJob& r, bool ok) { LodPack p; p.Put(uint8_t(ok)); if (ok) { p.PutV(r.idx); p.PutV(r.order); p.PutV(r.cl); } return std::move(p.b); };
+  if (const auto* v = cache.Find(key)) {
+    LodPack p; p.q = v->data(); p.end = p.q + v->size();
+    uint8_t ok = 0; p.Take(ok);
+    if (ok) { p.TakeV(j.idx); p.TakeV(j.order); p.TakeV(j.cl); }
+    if (!p.bad) {
+      for (uint32_t o : j.order) if (o >= j.vertexCount) p.bad = true;
+      for (uint16_t i : j.idx) if (i >= j.order.size()) p.bad = true;
+      for (const auto& k : j.cl) for (int l = 0; l < kLods; ++l) if (size_t(k.first[l]) + k.count[l] > j.idx.size()) p.bad = true;
+    }
+    if (!p.bad) {
+      if (cache.verify) {
+        ClusterJob r; r.inputs = j.inputs; r.indices = j.indices; r.vertexCount = j.vertexCount; r.indexCount = j.indexCount; r.posInput = j.posInput; r.mode = j.mode; r.opaque = j.opaque;
+        const bool rok = BuildCluster(r); static uint64_t same = 0, diff = 0;
+        (pack(r, rok) == *v ? same : diff)++; std::fprintf(stderr, "[nier-lod-cache] malha: %llu iguais, %llu diferentes\n", (unsigned long long)same, (unsigned long long)diff);
+      }
+      return ok && FillClusterVbo(j);
+    }
+    j.idx.clear(); j.order.clear(); j.cl.clear(); j.vbo.clear();
+    cache.map.erase(key);
   }
-  return true;
+  const bool ok = BuildCluster(j);
+  cache.Store(key, pack(j, ok));
+  return ok;
 }
 void ClusterWorker() {
   setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 10);
@@ -2520,6 +2617,34 @@ bool BuildIndexLod(IndexLodJob& j) {
   }
   return !j.idx.empty();
 }
+bool BuildIndexLodCached(IndexLodJob& j) {
+  if (!LodCache::On()) return BuildIndexLod(j);
+  auto& cache = LodCache::Get();
+  const uint64_t head[] = {2, j.vertexCount, j.indexCount, j.mode, j.opaque, uint64_t(kLods), j.all.size(), j.attrs.size(), uint64_t(bool(j.pos))};
+  uint64_t key = LodCache::Mix(0xCBF29CE484222325ull, head, sizeof head);
+  for (const auto& d : j.all) { if (!d) return BuildIndexLod(j); const uint64_t role = (d == j.pos ? 1u : 0u) | (std::find(j.attrs.begin(), j.attrs.end(), d) != j.attrs.end() ? 2u : 0u); key = LodCache::Mix(key, &role, 8); key = LodCache::MixInput(key, d); }
+  key = LodCache::Mix(key, j.indices->bytes.data(), j.indices->bytes.size());
+  auto pack = [](const IndexLodJob& r, bool ok) { LodPack p; p.Put(uint8_t(ok)); if (ok) { p.PutV(r.idx); p.Put(r.first); p.Put(r.count); p.Put(r.error); } return std::move(p.b); };
+  if (const auto* v = cache.Find(key)) {
+    LodPack p; p.q = v->data(); p.end = p.q + v->size();
+    uint8_t ok = 0; p.Take(ok);
+    if (ok) { p.TakeV(j.idx); p.Take(j.first); p.Take(j.count); p.Take(j.error); }
+    for (int l = 0; l < kLods; ++l) if (size_t(j.first[l]) + j.count[l] > j.idx.size()) p.bad = true;
+    if (!p.bad) {
+      if (cache.verify) {
+        IndexLodJob r; r.indices = j.indices; r.pos = j.pos; r.attrs = j.attrs; r.all = j.all; r.opaque = j.opaque; r.vertexCount = j.vertexCount; r.indexCount = j.indexCount; r.mode = j.mode;
+        const bool rok = BuildIndexLod(r); static uint64_t same = 0, diff = 0;
+        (pack(r, rok) == *v ? same : diff)++; std::fprintf(stderr, "[nier-lod-cache] índices: %llu iguais, %llu diferentes\n", (unsigned long long)same, (unsigned long long)diff);
+      }
+      return ok;
+    }
+    j.idx.clear(); for (int l = 0; l < kLods; ++l) { j.first[l] = j.count[l] = 0; j.error[l] = 0; }
+    cache.map.erase(key);
+  }
+  const bool ok = BuildIndexLod(j);
+  cache.Store(key, pack(j, ok));
+  return ok;
+}
 // Liga o índice reduzido e devolve a contagem (0 = usar o original).
 uint32_t BindIndexLod(const Cmd& c, int posInput, float px, bool opaque, size_t& offset) {
   static const float limit = std::getenv("NIER_SKIN_LOD_PX") ? float(std::atof(std::getenv("NIER_SKIN_LOD_PX"))) : 0.7f;
@@ -2550,7 +2675,7 @@ uint32_t BindIndexLod(const Cmd& c, int posInput, float px, bool opaque, size_t&
     m.refs = {c.indexData};
     for (uint32_t i = 0; i < c.inputCount; ++i) m.refs.push_back(c.vertexData[i]);
     m.job = j;
-    ClusterPost([j] { j->ok = BuildIndexLod(*j); j->done.store(true, std::memory_order_release); });
+    ClusterPost([j] { j->ok = BuildIndexLodCached(*j); j->done.store(true, std::memory_order_release); });
   }
   if (!m.job || !m.job->done.load(std::memory_order_acquire)) return 0;
   IndexLodJob& j = *m.job;
@@ -2587,7 +2712,7 @@ const ClusterMesh* ClusterFor(const Cmd& c, const Program& p, bool opaque) {
     m.job = j;
     m.refs.push_back(c.indexData);
     for (uint32_t i = 0; i < c.inputCount; ++i) m.refs.push_back(c.vertexData[i]);
-    ClusterPost([j] { j->ok = BuildCluster(*j); j->done.store(true, std::memory_order_release); });
+    ClusterPost([j] { j->ok = BuildClusterCached(*j); j->done.store(true, std::memory_order_release); });
   }
   if (m.job) {
     if (!m.job->done.load(std::memory_order_acquire)) return nullptr;
