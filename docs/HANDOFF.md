@@ -1,8 +1,12 @@
 # Continuação do NieR de Xbox 360
 
+## Personagem de corpo inteiro no Aquário em 29/11/2026
+
+O renderizador corrige a ordem dos canais CTX1. No Vulkan, os materiais identificados do corpo e equipamento recebem uma curva de cor na difusa e, quando a resolução interna é menor que 1280 de largura, um viés de meio mip em direção ao nível mais detalhado. `NIER_CHARACTER_DETAIL=0` desliga a personalização de materiais. O banco usou a mesma pose com a espada em mãos. [Prova visual e tempos na Mali](../evidence/personagem-inteiro-20261129.md)
+
 ## Reconstruções em lotes de 20
 
-A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A segunda rodada cobriu mais 20, incluindo a procura de blocos livres, a busca de identificadores e os limites de malhas. Os três lotes seguintes levaram a contagem a 100. As 60 novas rotinas cobrem campos de estado da GPU, matrizes, interpolação de posição, consultas de registros e filas de áudio. A versão instalada no 132 contém os primeiros 40. A versão de 100 foi compilada e medida no PC. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
+A primeira rodada reuniu 20 rotinas presentes no perfil da vila, incluindo o teste de distância VMX e a divisão de blocos de áudio. A segunda rodada cobriu mais 20, incluindo a procura de blocos livres, a busca de identificadores e os limites de malhas. Os três lotes seguintes levaram a contagem a 100. As 60 novas rotinas cobrem campos de estado da GPU, matrizes, interpolação de posição, consultas de registros e filas de áudio. Na rodada de 28/11 ficaram instaladas as primeiras 40. A atualização visual de 29/11 levou ao 132 a versão acumulada com as 100. A prova de ligação ARM64 identifica quais substituições entram no jogo. [Resultados dos lotes](../evidence/lotes-cpp-20261128.md)
 
 ## Água e neblina da vila em 28/11/2026
 

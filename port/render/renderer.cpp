@@ -1151,6 +1151,30 @@ void UpdateCompLut(const float prm[5]) {  // eBaixo, eAlto, desvio, soma, limiar
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
+// T7 is the diffuse map of these village character/weapon materials. Modify
+// the sampled diffuse RGB before the original lighting, cutout and HDR packing.
+void CharacterDiffuseVariant(std::string& source, uint64_t vs, uint64_t ps) {
+#ifdef NIER_RENDER_VULKAN
+  static const bool enabled = [] {
+    const char* value = std::getenv("NIER_CHARACTER_DETAIL");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  const bool body = vs == 0x41e815f73bb44c7eull &&
+                    (ps == 0x46c3d3b53aec8429ull || ps == 0x7c9b4215fd6e07fcull);
+  const bool equipment = vs == 0xc814d8670c79025full && ps == 0xb3e50031ff46cbacull;
+  if (!enabled || (!body && !equipment)) return;
+  const size_t sample = source.find("vec4 tex = nx_sample7(");
+  const size_t end = source.find(';', sample);
+  if (end == std::string::npos) return;
+  source.insert(end + 1,
+                "\n        tex.rgb = mix(tex.rgb, sqrt(max(tex.rgb, vec3(0.0))), 0.60);");
+  if (g_config.renderWidth < 1280) {
+    constexpr char lookup[] = "texture2D(T7,uv)";
+    const size_t uv = source.find(lookup);
+    if (uv != std::string::npos) source.replace(uv, sizeof(lookup) - 1, "texture2D(T7,uv,-0.5)");
+  }
+#endif
+}
 Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = false, bool alphaTest = true, int skinConst = 0, int relBase = -1, uint64_t gammaChannels = 0, uint32_t hdrChannels = 0, bool noDiscard = false) {
   ProgramKey key{(vs->key * 0x9E3779B97F4A7C15ull ^ ps->key) + (flat ? 1 : 0) + (alphaTest ? 0 : 2) + (uint64_t(skinConst) << 3) + (relBase >= 0 ? 4 : 0) + (noDiscard ? (1ull << 62) : 0), gammaChannels, hdrChannels};
   auto it = g_programs.find(key);
@@ -1178,6 +1202,7 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
     pixelSource.erase(begin,end == std::string::npos ? end : end+1-begin);
   }
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
+  CharacterDiffuseVariant(psSource, vs->key, ps->key);
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
   const bool compLut = CompLutOn() && ps->key == kCompositionPs && !flat;
   if (compLut) {

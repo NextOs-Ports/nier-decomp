@@ -47,5 +47,15 @@ int main() {
   std::array<uint8_t,16> square{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
   Downsample(square.data(),2,2);
   if (square[0]!=6 || square[1]!=7 || square[2]!=8 || square[3]!=9) return 9;
-  std::puts("PASS square BC mip addresses, packed tail, native RGB10/RGBA16 and alpha");
+  // CTX1 endpoint words are 0xC81E and 0x32AE; exercise all four selectors.
+  const uint8_t ctxBlock[] = {30,200,174,50,0xE4,0x1B,0x4E,0xB1};
+  const uint8_t expected[][2] = {{200,30},{50,174},{150,78},{100,126}};
+  uint8_t decoded[16][4];
+  xenos::DecodeCtx1(ctxBlock, decoded);
+  for (unsigned i = 0; i < 16; ++i) {
+    const unsigned index = (ctxBlock[4 + i / 4] >> (2 * (i % 4))) & 3;
+    if (decoded[i][0] != expected[index][0] || decoded[i][1] != expected[index][1] ||
+        decoded[i][2] != 0 || decoded[i][3] != 255) return 10;
+  }
+  std::puts("PASS square BC mip addresses, packed tail, native RGB10/RGBA16, alpha and CTX1 endpoint channels");
 }

@@ -94,8 +94,12 @@ inline void DecodeBc4(const uint8_t* b, uint8_t out[16]) {
 }
 // CTX1 (bloco de 8 bytes): dois pontos (x0,y0) (x1,y1) de 8 bits e 2 bits de índice por texel.
 inline void DecodeCtx1(const uint8_t* b, uint8_t out[16][4]) {
-  uint8_t pal[4][2] = {{b[0], b[1]}, {b[2], b[3]}, {uint8_t((2 * b[0] + b[2]) / 3), uint8_t((2 * b[1] + b[3]) / 3)},
-                       {uint8_t((b[0] + 2 * b[2]) / 3), uint8_t((b[1] + 2 * b[3]) / 3)}};
+  // After the fetch endian swap each 16-bit endpoint is 0xRRGG.
+  const uint8_t r0 = b[1], g0 = b[0], r1 = b[3], g1 = b[2];
+  const uint8_t pal[4][2] = {
+      {r0, g0}, {r1, g1},
+      {uint8_t((2 * r0 + r1) / 3), uint8_t((2 * g0 + g1) / 3)},
+      {uint8_t((r0 + 2 * r1) / 3), uint8_t((g0 + 2 * g1) / 3)}};
   uint32_t bits = uint32_t(b[4]) | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24;
   for (int i = 0; i < 16; ++i) { uint32_t k = (bits >> (2 * i)) & 3; out[i][0] = pal[k][0]; out[i][1] = pal[k][1]; out[i][2] = 0; out[i][3] = 255; }
 }

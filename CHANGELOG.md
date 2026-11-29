@@ -1,5 +1,9 @@
 # Atualizações
 
+## 2026-11-29
+
+- O personagem e sua espada ganharam mais detalhe na vila do Aquário. A iluminação agora lê na ordem correta os dois canais dos mapas CTX1. Os materiais do corpo e do equipamento recebem um ajuste de cor e de nitidez na resolução interna reduzida.
+
 ## 2026-11-28
 
 - Cinco lotes fecharam 100 reconstruções em C++ de consultas de cena, áudio, animação e comandos de desenho. Cada função passou em 2.000 comparações. No PC, a soma dos tempos por chamada caiu 47,3% com peso igual por rotina.
