@@ -17,6 +17,7 @@
 #include "constant_lod.h"
 #include "vertex_cache.h"
 #include "cluster_visibility.h"
+#include "third_party/meshoptimizer/meshoptimizer.h"
 
 #include <SDL3/SDL.h>
 #if defined(__aarch64__)
@@ -44,6 +45,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <utility>
+#include <functional>
 #include <map>
 #include <memory>
 #include <regex>
@@ -2019,6 +2022,7 @@ bool CullDraw(const Frame& f, const Cmd& c) {
 // e p na caixa da malha em repouso: fica no fecho das caixas M_b(caixa) dos ossos usados. Se os 8 cantos de todas essas
 // caixas, levados ao recorte pelas linhas do VS (opos = VC[k]·pos), ficam fora do mesmo plano (lados, perto), o
 // desenho não aparece. Linhas do recorte lidas do VS (pares de componentes do dot mantêm a ordem verdadeira do VC).
+int g_drawTargetW = 640, g_drawTargetH = 360;  // alvo do desenho atual
 struct SkinClip { bool ok = false; int row[4] = {-1, -1, -1, -1}; };
 SkinClip ParseSkinClip(const std::string& src) {
   SkinClip sc;
@@ -2035,7 +2039,9 @@ SkinClip ParseSkinClip(const std::string& src) {
   return sc;
 }
 uint64_t g_skinCulled = 0, g_skinCullEval = 0;
+float g_skinPx = 0; int g_skinPosInput = -1;  // pixels do alvo por unidade da malha em repouso (0 = desconhecido), do desenho atual
 bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t* state) {
+  g_skinPx = 0; g_skinPosInput = -1;
   static const bool off = std::getenv("NIER_NO_SKIN_CULL") != nullptr;
   static const bool dbg = std::getenv("NIER_SKIN_CULL_DEBUG") != nullptr;
   static uint64_t why[6] = {}; static uint64_t calls = 0;
@@ -2102,7 +2108,7 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   int outside[5] = {};  // -x +x -y +y perto
   int total = 0;
   float scaleMax = 0, scaleMin = 1e30f;
-  float sx0 = 1e30f, sx1 = -1e30f, sy0 = 1e30f, sy1 = -1e30f; bool allFront = true;
+  float sx0 = 1e30f, sx1 = -1e30f, sy0 = 1e30f, sy1 = -1e30f; bool allFront = true; float minW = 1e30f;
   for (int b : meta.weighted) {
     if (b < lo || b > hi) continue;
     float bm[3][4];
@@ -2116,7 +2122,7 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
       float cl[4];
       for (int r = 0; r < 4; ++r) cl[r] = m[r][0] * w4[0] + m[r][1] * w4[1] + m[r][2] * w4[2] + m[r][3] * w4[3];
       if (!std::isfinite(cl[0] + cl[1] + cl[2] + cl[3])) return false;
-      const float w = cl[3];
+      const float w = cl[3]; minW = std::min(minW, w);
       if (w <= 1e-6f) allFront = false; else { sx0 = std::min(sx0, cl[0] / w); sx1 = std::max(sx1, cl[0] / w); sy0 = std::min(sy0, cl[1] / w); sy1 = std::max(sy1, cl[1] / w); }
       outside[0] += cl[0] < -w; outside[1] += cl[0] > w; outside[2] += cl[1] < -w; outside[3] += cl[1] > w; outside[4] += cl[2] < 0;
       ++total;
@@ -2129,6 +2135,11 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   for (int k = 0; k < 5; ++k) if (outside[k] == total) { ++g_skinCulled; ++pp.second; return true; }
   // ossos com escala zero (partes do modelo escondidas pelo jogo): tudo cai num ponto, nenhum pixel
   if (allFront && total && (sx1 - sx0) * 0.5f * float(g_config.renderWidth) < 0.5f && (sy1 - sy0) * 0.5f * float(g_config.renderHeight) < 0.5f) { ++g_skinCulled; ++pp.second; return true; }
+  if (allFront && total && minW > 1e-3f) {
+    float n = 0;  // maior linha da matriz dos ossos (escala) x projeção, no ponto mais próximo
+    for (int r = 0; r < 2; ++r) n = std::max(n, std::sqrt(m[r][0] * m[r][0] + m[r][1] * m[r][1] + m[r][2] * m[r][2]) * 0.5f * float(r ? g_drawTargetH : g_drawTargetW));
+    g_skinPx = n * scaleMax / minW; g_skinPosInput = posIn[0];
+  }
   return false;
 }
 struct Redirect { uint64_t key = 0; int w = 0, h = 0; bool passStart = false; bool skip = false; float scale = 1.0f; };
@@ -2138,17 +2149,31 @@ uint32_t g_bloomSkips = 0;
 // cenário vira grupos de até kClusterVerts vértices contíguos num VBO reordenado (duplicatas na borda), cada um com
 // caixa; por quadro só os grupos dentro do frustum (e da distância NIER_LOD_DIST, se ligada) são desenhados, os
 // consecutivos numa chamada só. Sem perda visual. NIER_NO_CLUSTER=1 desliga; padrão na Mali e NIER_MALI_LIKE.
+// LOD por grupo (29/11): a vila manda ~450 mil vértices para 230 mil pixels. Cada grupo ganha versões simplificadas
+// (meshoptimizer, bordas do grupo travadas = sem fresta; UV, cor e normal entram no erro) e o desenho usa a menor
+// cujo erro projetado fica abaixo de NIER_LOD_PX pixels do alvo (0 desliga). Montagem em thread de fundo.
+constexpr int kLods = 4;  // 0 = malha original
 struct ClusterMesh {
   bool ok = false;
   std::vector<GLuint> vbo; std::vector<buffers::Layout> layout;
   GLuint ibo = 0;
-  struct Cl { uint32_t first, count; float lo[3], hi[3]; uint32_t verts; float magnitude = 1; };
+  struct Cl { uint32_t first[kLods], count[kLods]; float error[kLods]; float lo[3], hi[3]; uint32_t verts; float magnitude = 1; };
   std::vector<Cl> cl;
   std::vector<std::weak_ptr<const buffers::Payload>> refs;
+  std::shared_ptr<struct ClusterJob> job;
   uint64_t used = 0;
 };
+struct ClusterJob {
+  std::vector<buffers::Ref> inputs; buffers::Ref indices;
+  uint32_t vertexCount = 0, indexCount = 0; int posInput = 0; GLenum mode = 0; bool opaque = false;
+  std::vector<std::vector<uint8_t>> vbo; std::vector<uint16_t> idx; std::vector<ClusterMesh::Cl> cl;
+  bool ok = false; std::atomic<bool> done{false};
+};
+std::mutex g_clusterMx; std::condition_variable g_clusterCv; std::deque<std::function<void()>> g_clusterQueue;
+uint64_t g_clIdxIn = 0, g_clIdxOut = 0;
 std::unordered_map<uint64_t, ClusterMesh> g_clusters;
 uint64_t g_clVertsIn = 0, g_clVertsDrawn = 0, g_clDraws = 0, g_clCalls = 0;
+float LodPixels() { static const float v = std::getenv("NIER_LOD_PX") ? float(std::atof(std::getenv("NIER_LOD_PX"))) : 1.0f; return v; }
 bool MvpRows(const Cmd& c, const CullInfo& cull, const uint8_t* state, float m[4][4]) {
   size_t literals = c.vs->literals.size() / 4;
   for (int r = 0; r < 4; ++r) {
@@ -2165,87 +2190,307 @@ bool ClusterOn() {
   if (on < 0) on = std::getenv("NIER_NO_CLUSTER") ? 0 : (g_mali || std::getenv("NIER_MALI_LIKE") || std::getenv("NIER_CLUSTER")) ? 1 : 0;
   return on == 1;
 }
-const ClusterMesh* ClusterFor(const Cmd& c, const Program& p) {
-  uint64_t key = c.indexData->serial * 0x9E3779B97F4A7C15ull;
+// Solda sem perda: vértices iguais byte a byte em todos os atributos viram um só (o exportador do jogo duplica:
+// personagens têm 57.731 vértices e 21.623 únicos). Reescreve só os índices.
+size_t WeldExact(std::vector<uint32_t>& list, const std::vector<buffers::Ref>& inputs, uint32_t vertexCount) {
+  std::vector<int32_t> canon(vertexCount, -1);
+  std::unordered_multimap<uint64_t, uint32_t> seen;
+  seen.reserve(vertexCount);
+  size_t unique = 0;
+  for (uint32_t& v : list) {
+    if (canon[v] < 0) {
+      uint64_t h = 1469598103934665603ull;
+      for (const auto& d : inputs) { const size_t e = d->layout.bytes; const uint8_t* q = d->bytes.data() + size_t(v) * e; for (size_t k = 0; k < e; k += 4) { uint32_t w; std::memcpy(&w, q + k, 4); h = (h ^ w) * 1099511628211ull; h ^= h >> 29; } }
+      auto [a, b] = seen.equal_range(h);
+      for (; a != b && canon[v] < 0; ++a) {
+        bool same = true;
+        for (const auto& d : inputs) { const size_t e = d->layout.bytes; if (std::memcmp(d->bytes.data() + size_t(v) * e, d->bytes.data() + size_t(a->second) * e, e)) { same = false; break; } }
+        if (same) canon[v] = int32_t(a->second);
+      }
+      if (canon[v] < 0) { canon[v] = int32_t(v); seen.emplace(h, v); ++unique; }
+    }
+    v = uint32_t(canon[v]);
+  }
+  return unique;
+}
+bool InputsComplete(const std::vector<buffers::Ref>& inputs, uint32_t n) {
+  for (const auto& d : inputs) if (!d || d->layout.bytes % 4 || d->bytes.size() < size_t(n) * d->layout.bytes) return false;
+  return true;
+}
+bool BuildCluster(ClusterJob& j) {
+  static const uint32_t kClusterVerts = std::getenv("NIER_CLUSTER_VERTS") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_VERTS"))) : 512;
+  const auto& idxBytes = j.indices->bytes;
+  if (idxBytes.size() < size_t(j.indexCount) * 2) return false;
+  const uint16_t* src = reinterpret_cast<const uint16_t*>(idxBytes.data());
+  std::vector<uint32_t> list;  // tira (com emendas degeneradas) -> lista, sentido alternado
+  if (j.mode == GL_TRIANGLE_STRIP) {
+    list.reserve(size_t(j.indexCount) * 3);
+    for (uint32_t k = 2; k < j.indexCount; ++k) {
+      uint32_t a = src[k - 2], b = src[k - 1], d = src[k];
+      if (a == b || b == d || a == d) continue;
+      if (k & 1) { list.push_back(b); list.push_back(a); list.push_back(d); } else { list.push_back(a); list.push_back(b); list.push_back(d); }
+    }
+  } else list.assign(src, src + j.indexCount);
+  if (list.empty() || list.size() % 3) return false;
+  for (uint32_t v : list) if (v >= j.vertexCount) return false;
+  if (!InputsComplete(j.inputs, j.vertexCount)) return false;
+  WeldExact(list, j.inputs, j.vertexCount);
+  auto toFloats = [&](const buffers::Ref& d, std::vector<float>& out) {
+    out.resize(size_t(j.vertexCount) * 4);
+    return d && d->count >= j.vertexCount && ConvertInput(d->input, d->raw.data(), d->endian, 0, j.vertexCount, out.data());
+  };
+  std::vector<float> pos;
+  if (!toFloats(j.inputs[size_t(j.posInput)], pos)) return false;
+  for (float f : pos) if (!std::isfinite(f)) return false;
+  // Ordem espacial só em desenho opaco: com mistura a ordem dos triângulos muda a imagem.
+  if (j.opaque) { std::vector<uint32_t> sorted(list.size()); meshopt_spatialSortTriangles(sorted.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16); list.swap(sorted); }
+  std::vector<std::vector<float>> attrs;
+  int scalars = 0;
+  for (size_t i = 0; i < j.inputs.size(); ++i) {
+    if (int(i) == j.posInput || scalars + 4 > 28) continue;
+    std::vector<float> a;
+    if (!toFloats(j.inputs[i], a)) return false;
+    attrs.push_back(std::move(a)); scalars += 4;
+  }
+  std::vector<uint32_t> order; order.reserve(list.size());
+  std::vector<int32_t> local(j.vertexCount, -1);
+  std::vector<uint32_t> touched, tri;
+  std::vector<uint16_t> lodIdx[kLods];
+  auto close = [&] {
+    if (tri.empty()) return true;
+    ClusterMesh::Cl cur{}; const uint32_t base = uint32_t(order.size() - touched.size());
+    for (int a = 0; a < 3; ++a) { cur.lo[a] = 1e30f; cur.hi[a] = -1e30f; }
+    cur.verts = uint32_t(touched.size());
+    const size_t nv = touched.size();
+    std::vector<float> lp(nv * 3), la(nv * size_t(std::max(scalars, 1)));
+    for (size_t k = 0; k < nv; ++k) {
+      const float* q = &pos[size_t(touched[k]) * 4];
+      for (int a = 0; a < 3; ++a) { lp[k * 3 + size_t(a)] = q[a]; cur.lo[a] = std::min(cur.lo[a], q[a]); cur.hi[a] = std::max(cur.hi[a], q[a]); }
+      for (size_t s = 0; s < attrs.size(); ++s) for (int c = 0; c < 4; ++c) la[k * size_t(scalars) + s * 4 + size_t(c)] = attrs[s][size_t(touched[k]) * 4 + size_t(c)];
+    }
+    for (int a = 0; a < 3; ++a) cur.magnitude = std::max({cur.magnitude, std::fabs(cur.lo[a]), std::fabs(cur.hi[a])});
+    std::vector<float> weights(size_t(std::max(scalars, 1)), 0.0f);
+    for (int s = 0; s < scalars; ++s) {
+      float lo = 1e30f, hi = -1e30f;
+      for (size_t k = 0; k < nv; ++k) { float v = la[k * size_t(scalars) + size_t(s)]; if (!std::isfinite(v)) return false; lo = std::min(lo, v); hi = std::max(hi, v); }
+      weights[size_t(s)] = hi - lo > 1e-6f ? 0.35f / std::max(hi - lo, 0.05f) : 0.0f;
+    }
+    const float scale = meshopt_simplifyScale(lp.data(), nv, 12);
+    std::vector<uint32_t> prev = tri;
+    cur.first[0] = uint32_t(lodIdx[0].size()); cur.count[0] = uint32_t(tri.size()); cur.error[0] = 0;
+    for (uint32_t v : tri) lodIdx[0].push_back(uint16_t(base + v));
+    for (int l = 1; l < kLods; ++l) {
+      std::vector<uint32_t> out(tri.size()); float err = 0; size_t got = prev.size();
+      if (LodPixels() > 0 && prev.size() >= 48) {
+        const size_t target = std::max<size_t>(tri.size() >> l, 12) / 3 * 3;
+        got = scalars ? meshopt_simplifyWithAttributes(out.data(), tri.data(), tri.size(), lp.data(), nv, 12, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.3f, meshopt_SimplifyLockBorder, &err)
+                      : meshopt_simplify(out.data(), tri.data(), tri.size(), lp.data(), nv, 12, target, 0.3f, meshopt_SimplifyLockBorder, &err);
+      }
+      cur.first[l] = uint32_t(lodIdx[l].size());
+      if (got && got * 10 < prev.size() * 9) {
+        out.resize(got); meshopt_optimizeVertexCache(out.data(), out.data(), got, nv);
+        cur.count[l] = uint32_t(got); cur.error[l] = std::max(err * scale, cur.error[l - 1]);
+        for (uint32_t v : out) lodIdx[l].push_back(uint16_t(base + v));
+        prev.swap(out);
+      } else {  // sem ganho: este nível repete o anterior (mesmos índices, contíguos na faixa do nível)
+        cur.count[l] = uint32_t(prev.size()); cur.error[l] = cur.error[l - 1];
+        for (uint32_t v : prev) lodIdx[l].push_back(uint16_t(base + v));
+      }
+    }
+    j.cl.push_back(cur);
+    for (uint32_t v : touched) local[v] = -1;
+    touched.clear(); tri.clear();
+    return true;
+  };
+  for (size_t t = 0; t < list.size(); t += 3) {
+    uint32_t need = 0;
+    for (int k = 0; k < 3; ++k) if (local[list[t + size_t(k)]] < 0) ++need;
+    if (touched.size() + need > kClusterVerts && !close()) return false;
+    for (int k = 0; k < 3; ++k) {
+      uint32_t v = list[t + size_t(k)];
+      if (local[v] < 0) { local[v] = int32_t(touched.size()); touched.push_back(v); order.push_back(v); if (order.size() > 65535) return false; }
+      tri.push_back(uint32_t(local[v]));
+    }
+  }
+  if (!close()) return false;
+  bool gain = j.cl.size() >= 2;
+  for (const auto& k : j.cl) gain |= k.count[kLods - 1] * 4 < k.count[0] * 3;
+  if (!gain) return false;  // malha pequena: sem ganho
+  uint32_t base[kLods];
+  for (int l = 0; l < kLods; ++l) { base[l] = uint32_t(j.idx.size()); j.idx.insert(j.idx.end(), lodIdx[l].begin(), lodIdx[l].end()); }
+  for (auto& k : j.cl) for (int l = 0; l < kLods; ++l) k.first[l] += base[l];
+  for (const auto& d : j.inputs) {
+    const size_t e = d->layout.bytes;
+    if (d->bytes.size() < size_t(j.vertexCount) * e) return false;
+    std::vector<uint8_t> tmp(order.size() * e);
+    for (size_t k = 0; k < order.size(); ++k) std::memcpy(&tmp[k * e], &d->bytes[size_t(order[k]) * e], e);
+    j.vbo.push_back(std::move(tmp));
+  }
+  return true;
+}
+void ClusterWorker() {
+  setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 10);
+  for (;;) {
+    std::function<void()> j;
+    { std::unique_lock lock(g_clusterMx); g_clusterCv.wait(lock, [] { return !g_clusterQueue.empty(); }); j = std::move(g_clusterQueue.front()); g_clusterQueue.pop_front(); }
+    j();
+  }
+}
+void ClusterPost(std::function<void()> work) {
+  static const bool sync = std::getenv("NIER_CLUSTER_SYNC") != nullptr;  // banco: resultado determinístico
+  if (sync) { work(); return; }
+  static std::once_flag once;
+  std::call_once(once, [] { std::thread(ClusterWorker).detach(); });
+  { std::lock_guard lock(g_clusterMx); g_clusterQueue.push_back(std::move(work)); }
+  g_clusterCv.notify_one();
+}
+// LOD só de índices (mesmos vértices) para malha inteira: personagens com osso. Escolhido pelo erro projetado.
+struct IndexLodJob {
+  buffers::Ref indices, pos; std::vector<buffers::Ref> attrs, all; bool opaque = false;
+  uint32_t vertexCount = 0, indexCount = 0; GLenum mode = 0;
+  std::vector<uint16_t> idx; uint32_t first[kLods]{}, count[kLods]{}; float error[kLods]{};
+  bool ok = false; std::atomic<bool> done{false};
+};
+struct IndexLod { std::shared_ptr<IndexLodJob> job; GLuint ibo = 0; bool ok = false; uint64_t used = 0; std::vector<std::weak_ptr<const buffers::Payload>> refs; };
+std::unordered_map<uint64_t, IndexLod> g_indexLods;
+bool BuildIndexLod(IndexLodJob& j) {
+  if (j.indices->bytes.size() < size_t(j.indexCount) * 2) return false;
+  const uint16_t* src = reinterpret_cast<const uint16_t*>(j.indices->bytes.data());
+  std::vector<uint32_t> list;
+  if (j.mode == GL_TRIANGLE_STRIP) {
+    for (uint32_t k = 2; k < j.indexCount; ++k) {
+      uint32_t a = src[k - 2], b = src[k - 1], d = src[k];
+      if (a == b || b == d || a == d) continue;
+      if (k & 1) { list.push_back(b); list.push_back(a); list.push_back(d); } else { list.push_back(a); list.push_back(b); list.push_back(d); }
+    }
+  } else list.assign(src, src + j.indexCount);
+  if (list.empty() || list.size() % 3) return false;
+  for (uint32_t v : list) if (v >= j.vertexCount) return false;
+  if (!InputsComplete(j.all, j.vertexCount)) return false;
+  size_t used = 0; { std::vector<char> seen(j.vertexCount); for (uint32_t v : list) used += !std::exchange(seen[v], char(1)); }
+  const size_t unique = WeldExact(list, j.all, j.vertexCount);
+  if (unique * 20 < used * 19) {
+    std::vector<uint32_t> o = list;
+    if (j.opaque) meshopt_optimizeVertexCache(o.data(), o.data(), o.size(), j.vertexCount);
+    j.first[0] = 0; j.count[0] = uint32_t(o.size());
+    for (uint32_t v : o) j.idx.push_back(uint16_t(v));
+  }
+  if (!j.pos || list.size() < 600) return !j.idx.empty();
+  std::vector<float> pos(size_t(j.vertexCount) * 4), a(size_t(j.vertexCount) * 4);
+  if (!ConvertInput(j.pos->input, j.pos->raw.data(), j.pos->endian, 0, j.vertexCount, pos.data())) return !j.idx.empty();
+  for (float f : pos) if (!std::isfinite(f)) return !j.idx.empty();
+  int scalars = int(j.attrs.size()) * 4;
+  std::vector<float> la(size_t(j.vertexCount) * size_t(std::max(scalars, 1))), weights(size_t(std::max(scalars, 1)));
+  for (size_t s = 0; s < j.attrs.size(); ++s) {
+    if (!ConvertInput(j.attrs[s]->input, j.attrs[s]->raw.data(), j.attrs[s]->endian, 0, j.vertexCount, a.data())) return false;
+    for (size_t c = 0; c < 4; ++c) {
+      float lo = 1e30f, hi = -1e30f;
+      for (size_t v = 0; v < j.vertexCount; ++v) { float f = a[v * 4 + c]; if (!std::isfinite(f)) return !j.idx.empty(); la[v * size_t(scalars) + s * 4 + c] = f; lo = std::min(lo, f); hi = std::max(hi, f); }
+      weights[s * 4 + c] = hi - lo > 1e-6f ? 0.01f / std::max(hi - lo, 0.05f) : 0.0f;
+    }
+  }
+  const float scale = meshopt_simplifyScale(pos.data(), j.vertexCount, 16);
+  size_t last = list.size();
+  j.first[1] = j.first[0];
+  for (int l = 1; l < kLods; ++l) {
+    std::vector<uint32_t> out(list.size()); float err = 0;
+    const size_t target = std::max<size_t>(list.size() >> l, 36) / 3 * 3;
+    size_t got = scalars ? meshopt_simplifyWithAttributes(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, la.data(), size_t(scalars) * 4, weights.data(), size_t(scalars), nullptr, target, 0.1f, 0, &err)
+                         : meshopt_simplify(out.data(), list.data(), list.size(), pos.data(), j.vertexCount, 16, target, 0.1f, 0, &err);
+    if (!got || got * 10 > last * 9) { j.first[l] = j.first[l - 1]; j.count[l] = j.count[l - 1]; j.error[l] = j.error[l - 1]; continue; }
+    out.resize(got); last = got;
+    meshopt_optimizeVertexCache(out.data(), out.data(), got, j.vertexCount);
+    j.first[l] = uint32_t(j.idx.size()); j.count[l] = uint32_t(got); j.error[l] = std::max(err * scale, j.error[l - 1]);
+    for (uint32_t v : out) j.idx.push_back(uint16_t(v));
+  }
+  return !j.idx.empty();
+}
+// Liga o índice reduzido e devolve a contagem (0 = usar o original).
+uint32_t BindIndexLod(const Cmd& c, int posInput, float px, bool opaque, size_t& offset) {
+  static const float limit = std::getenv("NIER_SKIN_LOD_PX") ? float(std::atof(std::getenv("NIER_SKIN_LOD_PX"))) : 0.7f;
+  static const bool weld = !std::getenv("NIER_NO_WELD");
+  static const bool dbg = std::getenv("NIER_SKIN_LOD_DEBUG") != nullptr;
+  if (!weld || !c.residentIndices || !c.indexData || c.indexCount < 300 || c.vertexCount < 64) return 0;
+  if (c.mode != GL_TRIANGLES && c.mode != GL_TRIANGLE_STRIP) return 0;
+  for (uint32_t i = 0; i < c.inputCount; ++i) if (!c.vertexData[i] || g_transientUsed[i]) return 0;  // g_drawRemap (ossos compactados) é função do valor original: a solda continua valendo
+  if (limit <= 0 || px <= 0 || posInput < 0 || uint32_t(posInput) >= c.inputCount) { posInput = -1; px = 0; }
+  uint64_t key = c.indexData->serial * 0x9E3779B97F4A7C15ull ^ (uint64_t(opaque) << 1 | uint64_t(posInput >= 0));
+  for (uint32_t i = 0; i < c.inputCount; ++i) key = (key ^ c.vertexData[i]->serial) * 1099511628211ull;
+  auto [it, inserted] = g_indexLods.try_emplace(key);
+  IndexLod& m = it->second; m.used = g_frames.load();
+  if (inserted) {
+    auto j = std::make_shared<IndexLodJob>();
+    j->indices = c.indexData; j->vertexCount = c.vertexCount; j->indexCount = c.indexCount; j->mode = c.mode; j->opaque = opaque;
+    j->all.assign(c.vertexData, c.vertexData + c.inputCount);
+    if (posInput >= 0 && opaque) {
+      j->pos = c.vertexData[posInput];
+      for (uint32_t i = 0; i < c.inputCount && j->attrs.size() < 5; ++i)  // normal/tangente/UV/cor; índices de osso (inteiros) ficam fora
+        if (int(i) != posInput && !c.vertexData[i]->input.isInteger) j->attrs.push_back(c.vertexData[i]);
+    }
+    m.refs = {c.indexData};
+    for (uint32_t i = 0; i < c.inputCount; ++i) m.refs.push_back(c.vertexData[i]);
+    m.job = j;
+    ClusterPost([j] { j->ok = BuildIndexLod(*j); j->done.store(true, std::memory_order_release); });
+  }
+  if (!m.job || !m.job->done.load(std::memory_order_acquire)) return 0;
+  IndexLodJob& j = *m.job;
+  if (!m.ok) {  // primeira vez pronto: envia e solta as referências fortes
+    m.ok = true;
+    if (j.ok && !j.idx.empty()) {
+      glGenBuffers(1, &m.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(j.idx.size() * 2), j.idx.data(), GL_STATIC_DRAW);
+    }
+    j.indices.reset(); j.pos.reset(); j.attrs.clear(); j.all.clear(); j.idx = {};
+  }
+  if (!m.ibo) return 0;
+  int l = 0;
+  while (px > 0 && l + 1 < kLods && j.count[l + 1] && j.error[l + 1] * px <= limit) ++l;
+  if (dbg) std::fprintf(stderr, "[nier-lod-osso] idx %u vtx %u px/un %.2f erro %.4g %.4g %.4g -> %u %u %u %u nível %d\n", c.indexCount, c.vertexCount, px, j.error[1], j.error[2], j.error[3], j.count[0], j.count[1], j.count[2], j.count[3], l);
+  if (!j.count[l]) return 0;
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+  offset = size_t(j.first[l]) * 2;
+  return j.count[l];
+}
+const ClusterMesh* ClusterFor(const Cmd& c, const Program& p, bool opaque) {
+  uint64_t key = c.indexData->serial * 0x9E3779B97F4A7C15ull ^ uint64_t(opaque);
   for (uint32_t i = 0; i < c.inputCount; ++i) key = (key ^ c.vertexData[i]->serial) * 1099511628211ull;
   auto [it, inserted] = g_clusters.try_emplace(key);
   ClusterMesh& m = it->second;
   m.used = g_frames.load();
-  if (!inserted) return m.ok ? &m : nullptr;
-  static const uint32_t kClusterVerts = std::getenv("NIER_CLUSTER_VERTS") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_VERTS"))) : 384;
-  const auto& idxBytes = c.indexData->bytes;
-  if (idxBytes.size() < size_t(c.indexCount) * 2) return nullptr;
-  const uint16_t* src = reinterpret_cast<const uint16_t*>(idxBytes.data());
-  std::vector<uint16_t> list;  // tira (com emendas degeneradas) -> lista, sentido alternado
-  if (c.mode == GL_TRIANGLE_STRIP) {
-    list.reserve(size_t(c.indexCount) * 3);
-    for (uint32_t k = 2; k < c.indexCount; ++k) {
-      uint16_t a = src[k - 2], b = src[k - 1], d = src[k];
-      if (a == b || b == d || a == d) continue;
-      if (k & 1) { list.push_back(b); list.push_back(a); list.push_back(d); } else { list.push_back(a); list.push_back(b); list.push_back(d); }
-    }
-  } else list.assign(src, src + c.indexCount);
-  const uint16_t* idx = list.data();
-  const uint32_t ni = uint32_t(list.size());
-  if (ni % 3) return nullptr;
-  auto pos = FloatsFor(c.vertexData[p.cull.posInput], c.vertexCount);
-  if (!pos) return nullptr;
-  std::vector<uint32_t> order; order.reserve(ni);  // vértices originais na ordem do VBO novo
-  std::vector<uint16_t> newIdx; newIdx.reserve(ni);
-  std::vector<int32_t> local(c.vertexCount, -1);
-  std::vector<uint32_t> touched;
-  ClusterMesh::Cl cur{0, 0, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, 0};
-  uint32_t curBase = 0;
-  auto close = [&] {
-    cur.verts = uint32_t(touched.size());
-    if (cur.count) m.cl.push_back(cur);
-    for (uint32_t v : touched) local[v] = -1;
-    touched.clear();
-    cur = ClusterMesh::Cl{uint32_t(newIdx.size()), 0, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, 0};
-    curBase = uint32_t(order.size());
-  };
-  for (uint32_t t = 0; t < ni; t += 3) {
-    uint32_t need = 0;
-    for (int k = 0; k < 3; ++k) if (idx[t + k] >= c.vertexCount) return nullptr; else if (local[idx[t + k]] < 0) ++need;
-    if (touched.size() + need > kClusterVerts) close();
-    for (int k = 0; k < 3; ++k) {
-      uint32_t v = idx[t + k];
-      if (local[v] < 0) {
-        local[v] = int32_t(order.size() - curBase); touched.push_back(v); order.push_back(v);
-        const float* q = &(*pos)[size_t(v) * 4];
-        for (int a = 0; a < 3; ++a) { cur.lo[a] = std::min(cur.lo[a], q[a]); cur.hi[a] = std::max(cur.hi[a], q[a]); }
+  if (inserted) {
+    auto j = std::make_shared<ClusterJob>();
+    j->inputs.assign(c.vertexData, c.vertexData + c.inputCount); j->indices = c.indexData;
+    j->vertexCount = c.vertexCount; j->indexCount = c.indexCount; j->posInput = p.cull.posInput; j->mode = c.mode; j->opaque = opaque;
+    m.job = j;
+    m.refs.push_back(c.indexData);
+    for (uint32_t i = 0; i < c.inputCount; ++i) m.refs.push_back(c.vertexData[i]);
+    ClusterPost([j] { j->ok = BuildCluster(*j); j->done.store(true, std::memory_order_release); });
+  }
+  if (m.job) {
+    if (!m.job->done.load(std::memory_order_acquire)) return nullptr;
+    auto j = std::move(m.job); m.job = nullptr;
+    if (j->ok) {
+      m.vbo.resize(j->vbo.size());
+      for (size_t i = 0; i < j->vbo.size(); ++i) {
+        glGenBuffers(1, &m.vbo[i]); glBindBuffer(GL_ARRAY_BUFFER, m.vbo[i]);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(j->vbo[i].size()), j->vbo[i].data(), GL_STATIC_DRAW);
+        m.layout.push_back(j->inputs[i]->layout);
       }
-      newIdx.push_back(uint16_t(curBase + uint32_t(local[v])));
-      if (order.size() > 65535) return nullptr;
+      glGenBuffers(1, &m.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(j->idx.size() * 2), j->idx.data(), GL_STATIC_DRAW);
+      m.cl = std::move(j->cl);
+      m.ok = true;
     }
-    cur.count += 3;
   }
-  close();
-  for (auto& cluster : m.cl)
-    for (unsigned a = 0; a < 3; ++a)
-      cluster.magnitude = std::max({cluster.magnitude, std::fabs(cluster.lo[a]), std::fabs(cluster.hi[a])});
-  if (m.cl.size() < 2) return nullptr;  // malha pequena: sem ganho
-  m.vbo.resize(c.inputCount); m.layout.resize(c.inputCount);
-  std::vector<uint8_t> tmp;
-  for (uint32_t i = 0; i < c.inputCount; ++i) {
-    const auto& d = *c.vertexData[i];
-    size_t e = d.layout.bytes;
-    if (d.bytes.size() < size_t(c.vertexCount) * e) { m.vbo.clear(); return nullptr; }
-    tmp.resize(order.size() * e);
-    for (size_t k = 0; k < order.size(); ++k) std::memcpy(&tmp[k * e], &d.bytes[size_t(order[k]) * e], e);
-    glGenBuffers(1, &m.vbo[i]); glBindBuffer(GL_ARRAY_BUFFER, m.vbo[i]);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(tmp.size()), tmp.data(), GL_STATIC_DRAW);
-    m.layout[i] = d.layout;
-    m.refs.push_back(c.vertexData[i]);
-  }
-  glGenBuffers(1, &m.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(newIdx.size() * 2), newIdx.data(), GL_STATIC_DRAW);
-  m.refs.push_back(c.indexData);
-  g_gl.fixedValid = g_gl.fixedValid;  // estado fixo intacto; buffers religados no desenho
-  m.ok = true;
-  return &m;
+  return m.ok ? &m : nullptr;
 }
-void TrimClusters() {  // entre quadros: malhas cujos dados saíram do cache ou sem uso há 120 quadros
+void TrimClusters() {
+  for (auto it = g_indexLods.begin(); it != g_indexLods.end();) {
+    bool dead = g_frames.load() - it->second.used > 300;
+    for (auto& r : it->second.refs) if (r.expired()) dead = true;
+    if (dead) { if (it->second.ibo) glDeleteBuffers(1, &it->second.ibo); it = g_indexLods.erase(it); } else ++it;
+  }
+  // entre quadros: malhas cujos dados saíram do cache ou sem uso há 120 quadros
   for (auto it = g_clusters.begin(); it != g_clusters.end();) {
     bool dead = g_frames.load() - it->second.used > 120;
     for (auto& r : it->second.refs) if (r.expired()) dead = true;
@@ -2257,16 +2502,18 @@ void TrimClusters() {  // entre quadros: malhas cujos dados saíram do cache ou 
 uint64_t g_clWhy[8] = {}; std::map<uint64_t, uint64_t> g_clNoMvp;  // recusas: 0 classe/up, 1 tira, 2 sem MVP, 3 pequeno, 4 IB não residente, 5 VB não residente, 6 sem malha
 bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
   if (!ClusterOn()) return false;
-  if (c.up || g_drawClassCurrent != 0) { ++g_clWhy[0]; return false; }
+  static const uint32_t classes = std::getenv("NIER_CLUSTER_CLASSES") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_CLASSES"))) : 0x1Fu;
+  if (c.up || !(classes & (1u << g_drawClassCurrent))) { ++g_clWhy[0]; return false; }
   if (c.mode != GL_TRIANGLES && c.mode != GL_TRIANGLE_STRIP) { ++g_clWhy[1]; return false; }
   if (!p.cull.ok) { ++g_clWhy[2]; if (DiagOsso()) { g_clNoMvp[c.vs->key] += c.vertexCount; } return false; }
-  if (c.indexCount < 3000) { ++g_clWhy[3]; return false; }
+  static const uint32_t minIdx = std::getenv("NIER_CLUSTER_MIN") ? uint32_t(std::atoi(std::getenv("NIER_CLUSTER_MIN"))) : 900;
+  if (c.indexCount < minIdx) { ++g_clWhy[3]; return false; }
   if (!c.residentIndices || !c.indexData) { ++g_clWhy[4]; return false; }
   for (uint32_t i = 0; i < c.inputCount; ++i) if (!(c.residentInputs & (1u << i)) || !c.vertexData[i] || g_transientUsed[i] || g_drawRemap[i]) { ++g_clWhy[5]; return false; }
   if (p.cull.posInput < 0 || uint32_t(p.cull.posInput) >= c.inputCount) return false;
   float mvp[4][4];
   if (!MvpRows(c, p.cull, state, mvp)) return false;
-  const ClusterMesh* m = ClusterFor(c, p);
+  const ClusterMesh* m = ClusterFor(c, p, BE32(Field(state, kBlendControl)) == 0x00010001);
   if (!m) { ++g_clWhy[6]; return false; }
   static const char* requestedLod = std::getenv("NIER_LOD_DIST");
   static const float lodDistance = requestedLod ? float(std::atof(requestedLod)) : 80.f;
@@ -2285,15 +2532,22 @@ bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
     if (!(g_abMode == 6)) glDrawElements(GL_TRIANGLES, GLsizei(runCount), GL_UNSIGNED_SHORT, reinterpret_cast<void*>(size_t(runFirst) * 2));
     ++g_clCalls; runCount = 0;
   };
+  const float tw = float(g_drawTargetW), th = float(g_drawTargetH);
+  const float px = std::max(std::sqrt(mvp[0][0] * mvp[0][0] + mvp[0][1] * mvp[0][1] + mvp[0][2] * mvp[0][2]) * tw,
+                            std::sqrt(mvp[1][0] * mvp[1][0] + mvp[1][1] * mvp[1][1] + mvp[1][2] * mvp[1][2]) * th) * 0.5f;
+  const float limit = LodPixels();
   for (const auto& k : m->cl) {
-    if (!visibility.visible(k.lo, k.hi, k.magnitude, g_config.renderWidth, g_config.renderHeight,
-                            lodDistance, requestedLod != nullptr)) {
+    if (!visibility.visible(k.lo, k.hi, k.magnitude, int(tw), int(th), lodDistance, requestedLod != nullptr)) {
       flush();
       continue;
     }
-    if (runCount && runFirst + runCount != k.first) flush();
-    if (!runCount) runFirst = k.first;
-    runCount += k.count; g_clVertsDrawn += k.verts;
+    const float nearW = visibility.nearest(k.lo, k.hi);
+    int l = 0;
+    if (limit > 0 && nearW > 0.05f) while (l + 1 < kLods && k.error[l + 1] * px <= limit * nearW) ++l;
+    g_clIdxIn += k.count[0]; g_clIdxOut += k.count[l];
+    if (runCount && runFirst + runCount != k.first[l]) flush();
+    if (!runCount) runFirst = k.first[l];
+    runCount += k.count[l]; g_clVertsDrawn += k.verts;
   }
   flush();
   return true;
@@ -2490,6 +2744,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && !it->second.pendingClears.empty()) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h, rd.scale);
   if (g_halfRoute) HalfBegin(drawTarget);
   if (rd.key) { ++g_directDraws; if (rd.passStart) drawTarget.from3D = false; if (!c.up) drawTarget.from3D = true; }
+  g_drawTargetW = drawTarget.w; g_drawTargetH = drawTarget.h;
   if (!c.up) drawTarget.drew3DFrame = g_frames.load();
   recordPhase(g_pTarget);
   ApplyFixedState(state, rd.scale);
@@ -2541,6 +2796,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if (n < 6 && !c.ps->constMap.empty() && c.ps->constMap[0] == 0) { ++n; std::fprintf(stderr, "[nier-pc0] quadro %llu ps %016llX up %d PC0 %.4g %.4g %.4g %.4g\n", (unsigned long long)g_frames.load(), (unsigned long long)c.ps->key, int(c.up), BEF(pc), BEF(pc + 4), BEF(pc + 8), BEF(pc + 12)); } } }
   if (diag) { if (!diagDepth) glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND); glColorMask(1, 1, 1, 1); g_gl.fixedValid = false; }
   if (!p) { Skip("programa não compilou/linkou"); return; }
+  g_skinPx = 0;
   if (!c.up && !diag && SkinOffscreen(f, c, *p, state)) return;
   UseProgram(p->id);
   if (relBase >= 0) ConsumeSkinJob(f, c);
@@ -2700,9 +2956,11 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   const bool abScissor = g_abMode == 5 || (g_abMode == 15 && (skinConst > 0 || relBase >= 0));
   if (abScissor) { glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 1, 1); }
   GLsizei abCount = GLsizei(c.indexCount);
+  GLenum drawMode = c.mode;
+  if (!clustered && !c.up && !ReferenceBuffers() && !g_bufferAuditReference) if (uint32_t n = BindIndexLod(c, g_skinPosInput, g_skinPx, BE32(Field(state, kBlendControl)) == 0x00010001, indexOffset)) { abCount = GLsizei(n); drawMode = GL_TRIANGLES; }
   if (g_abMode == 7 && g_drawClassCurrent == 0 && c.mode == GL_TRIANGLES) abCount = GLsizei((c.indexCount / 2) / 3 * 3);
   if (!clustered && !(g_abMode == 6 && g_drawClassCurrent == 0))
-    glDrawElements(c.mode, abCount, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(indexOffset));
+    glDrawElements(drawMode, abCount, GL_UNSIGNED_SHORT, reinterpret_cast<void*>(indexOffset));
   if (abScissor) glDisable(GL_SCISSOR_TEST);
   recordPhase(g_pDraw);
 }
@@ -3675,8 +3933,8 @@ void RenderThread() {
           g_vtxByVs.clear();
         }
         if (W) {
-          std::fprintf(stderr, "[nier-agrupamento] %.1f desenhos/quadro de cenário agrupados: vértices na faixa %.0f -> %.0f (%.0f%%), %.1f chamadas; %zu malhas em cache\n",
-                       g_clDraws / double(W), g_clVertsIn / double(W), g_clVertsDrawn / double(W), g_clVertsIn ? 100.0 * double(g_clVertsDrawn) / double(g_clVertsIn) : 0.0, g_clCalls / double(W), g_clusters.size());
+          std::fprintf(stderr, "[nier-agrupamento] %.1f desenhos/quadro de cenário agrupados: vértices na faixa %.0f -> %.0f (%.0f%%), %.1f chamadas; %zu malhas em cache; LOD índices %.0f -> %.0f\n",
+                       g_clDraws / double(W), g_clVertsIn / double(W), g_clVertsDrawn / double(W), g_clVertsIn ? 100.0 * double(g_clVertsDrawn) / double(g_clVertsIn) : 0.0, g_clCalls / double(W), g_clusters.size(), g_clIdxIn / double(W), g_clIdxOut / double(W)); g_clIdxIn = g_clIdxOut = 0;
           std::fprintf(stderr, "[nier-agrupamento] recusas/quadro: classe %.1f tira %.1f semMVP %.1f pequeno %.1f IB %.1f VB %.1f malha %.1f\n", g_clWhy[0] / double(W), g_clWhy[1] / double(W), g_clWhy[2] / double(W), g_clWhy[3] / double(W), g_clWhy[4] / double(W), g_clWhy[5] / double(W), g_clWhy[6] / double(W));
           for (auto& w : g_clWhy) w = 0;
           if (!g_clNoMvp.empty()) { std::vector<std::pair<uint64_t, uint64_t>> v(g_clNoMvp.begin(), g_clNoMvp.end()); std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });

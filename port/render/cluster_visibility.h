@@ -36,6 +36,9 @@ class ClusterVisibility {
         }
     }
 
+    // Menor w de recorte da caixa (distância do ponto mais próximo).
+    float nearest(const float *lo, const float *hi) const { return rows_[3].upper(hi, lo); }
+
     bool visible(const float *lo, const float *hi, float objectMagnitude, int width, int height,
                  float lodDistance, bool explicitDistance) const {
         for (unsigned i = 0; i < 6; ++i) {

@@ -70,6 +70,10 @@ else()
   target_link_libraries(nier_render_deps INTERFACE SDL3::SDL3 ${NIER_GLESV2} ${NIER_EGL})
 endif()
 
+# meshoptimizer (MIT): LOD dos grupos do cenário
+file(GLOB NIER_MESHOPT_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/meshoptimizer/*.cpp)
+add_library(nier_meshopt STATIC ${NIER_MESHOPT_SOURCES})
+target_link_libraries(nier_render_deps INTERFACE nier_meshopt)
 set(NIER_RENDER_CORE ${CMAKE_CURRENT_SOURCE_DIR}/renderer.cpp ${CMAKE_CURRENT_SOURCE_DIR}/shader_runtime.cpp ${CMAKE_CURRENT_SOURCE_DIR}/test_input.cpp)
 if(NIER_XENOS_TRANSLATOR_DIR)
   set(_pins

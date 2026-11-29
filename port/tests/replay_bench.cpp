@@ -31,6 +31,24 @@ int main(int argc, char** argv) {
     if (g_frames.load() % 60 == 0) { TrimBufferObjects(); TrimClusters(); }
   };
   for (int k = 0; k < 5; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
+  if (std::getenv("NIER_BENCH_WELD")) {  // vértices iguais byte a byte nos atributos usados, por desenho
+    uint64_t total = 0, used = 0, uniq = 0, uniqPos = 0, indices = 0, acmrOld = 0, acmrNew = 0, uniq3 = 0; std::map<uint32_t, std::array<uint64_t, 4>> by;
+    for (const auto& c : frame.cmds) {
+      if (c.kind != Kind::Draw || c.up || !c.indexData) continue;
+      const uint16_t* ix = reinterpret_cast<const uint16_t*>(c.indexData->bytes.data());
+      std::vector<uint32_t> list;
+      if (c.mode == GL_TRIANGLE_STRIP) for (uint32_t k = 2; k < c.indexCount; ++k) { uint32_t a = ix[k-2], b = ix[k-1], d = ix[k]; if (a != b && b != d && a != d) { list.push_back(a); list.push_back(b); list.push_back(d); } }
+      else list.assign(ix, ix + c.indexCount);
+      std::vector<std::string> row(c.vertexCount); std::vector<char> seen(c.vertexCount); std::set<std::string> u, up; uint64_t us = 0;
+      for (uint32_t v : list) { if (v >= c.vertexCount || seen[v]) continue; seen[v] = 1; ++us; std::string k; for (uint32_t i = 0; i < c.inputCount; ++i) if (c.vertexData[i]) { size_t e = c.vertexData[i]->layout.bytes; k.append(reinterpret_cast<const char*>(c.vertexData[i]->bytes.data()) + size_t(v) * e, e); if (!i) up.insert(k); } u.insert(k); }
+      total += c.vertexCount; used += us; uniq += u.size(); uniqPos += up.size(); indices += list.size();
+      auto& b = by[uint32_t(c.vs->key >> 40)]; b[0] += list.size(); b[1] += us; b[2] += u.size(); b[3] += up.size();
+      if (list.size() && us) { auto st = meshopt_analyzeVertexCache(list.data(), list.size(), c.vertexCount, 32, 32, 32); acmrOld += st.vertices_transformed; }
+    }
+    std::fprintf(stderr, "[nier-solda] índices %llu faixa %llu usados %llu únicos %llu posições %llu; transformados com cache de 32: %llu\n", (unsigned long long)indices, (unsigned long long)total, (unsigned long long)used, (unsigned long long)uniq, (unsigned long long)uniqPos, (unsigned long long)acmrOld);
+    for (auto& [k, b] : by) std::fprintf(stderr, "[nier-solda]  vs %06X idx %llu usados %llu únicos %llu pos %llu\n", k, (unsigned long long)b[0], (unsigned long long)b[1], (unsigned long long)b[2], (unsigned long long)b[3]);
+    (void)acmrNew; (void)uniq3;
+  }
   if (const char* ppm = std::getenv("NIER_BENCH_PPM")) {  // imagem do quadro reproduzido (conferência)
     int width = 1280, height = 720;
 #ifdef NIER_RENDER_VULKAN
@@ -67,6 +85,8 @@ int main(int argc, char** argv) {
       (void)w0;
     }
     double wall = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / std::max(frames, 1);
+    std::fprintf(stderr, "[nier-bench] LOD por quadro: %.0f desenhos, índices %.0f -> %.0f, chamadas %.0f, malhas %zu; recusas %llu %llu %llu %llu %llu %llu %llu\n", g_clDraws / double(frames + 3), g_clIdxIn / double(frames + 3), g_clIdxOut / double(frames + 3), g_clCalls / double(frames + 3), g_clusters.size(), (unsigned long long)g_clWhy[0] / (frames + 3), (unsigned long long)g_clWhy[1] / (frames + 3), (unsigned long long)g_clWhy[2] / (frames + 3), (unsigned long long)g_clWhy[3] / (frames + 3), (unsigned long long)g_clWhy[4] / (frames + 3), (unsigned long long)g_clWhy[5] / (frames + 3), (unsigned long long)g_clWhy[6] / (frames + 3));
+    g_clDraws = g_clIdxIn = g_clIdxOut = g_clCalls = 0; for (auto& w : g_clWhy) w = 0;
     std::fprintf(stderr, "[nier-bench] modo %2d %-24s %4d quadros: %.1f ms/quadro (CPU do replay %.1f, espera da GPU no fim %.1f) => %.1f quadros/s; CPU total da thread %.1f\n",
                  mode, kAbNames[mode], frames, wall, cpuSum / std::max(frames, 1), gpuSum / std::max(frames, 1), 1000.0 / wall, (cpuNow() - cpu0) / std::max(frames, 1));
   }
