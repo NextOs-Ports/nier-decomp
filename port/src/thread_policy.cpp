@@ -1,7 +1,7 @@
 // Prioridade das threads críticas no Aquário (4 Cortex-A35). Medido na vila (29/11): a thread de lógica do jogo
 // usa ~71 % de um núcleo e perdia ~19 % esperando vaga, preemptada por threads que não seguram o quadro.
 // Uma vigia lê o tempo de CPU de cada XThread a cada 2 s: a mais ocupada (lógica) recebe NIER_GAME_NICE e as
-// duas seguintes (desenho e render) NIER_DRAW_NICE. NIER_GAME_CORE=1 ainda reserva um núcleo para a lógica.
+// demais ficam como estão; o desenho e o render pedem NIER_DRAW_NICE por conta própria (renderer.cpp). NIER_GAME_CORE=1 ainda reserva um núcleo para a lógica.
 #include <dirent.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -29,7 +29,7 @@ bool Read(int tid, std::string& name, unsigned long long& cpu) {
 }
 struct Policy {
   Policy() {
-    const int rt = Setting("NIER_GAME_RT", 0), game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0);
+    const int rt = Setting("NIER_GAME_RT", 0), game = Setting("NIER_GAME_NICE", 0), draw = Setting("NIER_DRAW_NICE", 0), core = Setting("NIER_GAME_CORE", 0), light = Setting("NIER_LIGHT_NICE", 0);
     if (!game && !draw && !core && !rt) return;
     std::thread([=] {
       pthread_setname_np(pthread_self(), "nier-prioridade");
@@ -42,9 +42,16 @@ struct Policy {
             const int tid = std::atoi(e->d_name); std::string name; unsigned long long cpu = 0;
             if (!tid || !Read(tid, name, cpu)) continue;
             all.push_back(tid);
-            auto it = last.find(tid); const unsigned long long delta = it == last.end() ? 0 : cpu - it->second; last[tid] = cpu;
+            auto it = last.find(tid); const bool known = it != last.end(); const unsigned long long delta = known ? cpu - it->second : 0; last[tid] = cpu;
             // Quem já pediu prioridade própria (mixagem de áudio) fica como está e não entra na disputa.
-            if (!given.count(tid) && tid != rtTid && getpriority(PRIO_PROCESS, id_t(tid)) < 0) continue;
+            if (!given.count(tid) && tid != rtTid && getpriority(PRIO_PROCESS, id_t(tid)) != 0) continue;
+            // Leves e urgentes (cadeia de áudio, entrada, Main, vsync: < 15 % de um núcleo) passam na frente das pesadas:
+            // sem isso o desenho com prioridade atrasava a entrega de som (224 cortes em 22 s na vila).
+            const bool urgent = name.rfind("XThread", 0) == 0 || name.rfind("Audio", 0) == 0 || name.rfind("SDLAudio", 0) == 0 || name.rfind("Pulse", 0) == 0 || name.rfind("Main XThread", 0) == 0 || name.rfind("GPU VSync", 0) == 0;
+            if (light && urgent && known && delta <= 30 && tid != gameTid && (!given.count(tid) || given[tid] == light)) {
+              if (!given.count(tid) && !setpriority(PRIO_PROCESS, id_t(tid), light)) given[tid] = light;
+              if (delta <= 30) continue;
+            }
             if (name.rfind("XThread", 0) == 0 && delta > 40) top.push_back({delta, tid});  // > 20 % de um núcleo
           }
           closedir(d);
@@ -57,7 +64,7 @@ struct Policy {
         const int tid = top[0].second;
         auto give = [&](int t, int n) { if (n && (!given.count(t) || given[t] != n)) { if (!setpriority(PRIO_PROCESS, id_t(t), n)) given[t] = n; } };
         if (tid != gameTid) {
-          if (gameTid) give(gameTid, draw ? draw : 1);
+          if (gameTid) give(gameTid, -1);
           gameTid = tid; std::fprintf(stderr, "[nier-prioridade] lógica do jogo: thread %d (%llu/200 ticks)\n", tid, top[0].first);
         }
         give(tid, game);
@@ -66,7 +73,6 @@ struct Policy {
           if (rtTid) sched_setscheduler(rtTid, SCHED_OTHER, &none);
           if (!sched_setscheduler(tid, SCHED_FIFO, &one)) rtTid = tid;
         }
-        for (size_t k = 1; k < top.size() && k < 3; ++k) give(top[k].second, draw);
         if (core) {
           cpu_set_t others, mine; CPU_ZERO(&others); CPU_ZERO(&mine);
           for (int c = 0; c < 3; ++c) CPU_SET(c, &others);

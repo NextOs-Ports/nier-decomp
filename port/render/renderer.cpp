@@ -4098,7 +4098,12 @@ void RenderInitGl() {
                reinterpret_cast<const char*>(glGetString(GL_RENDERER)), reinterpret_cast<const char*>(glGetString(GL_VERSION)),
                g_config.renderWidth, g_config.renderHeight, vsUniforms, fsUniforms, int(g_depth24));
 }
+void DrawThreadPriority() {
+  static const int nice = std::getenv("NIER_DRAW_NICE") ? std::atoi(std::getenv("NIER_DRAW_NICE")) : 0;
+  if (nice) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), nice);
+}
 void RenderThread() {
+  DrawThreadPriority();
   if (UsingPbuffer()) {
     if (!eglMakeCurrent(g_eglDisplay, g_eglSurface, g_eglSurface, g_eglContext)) { std::fprintf(stderr, "[nier-gl] eglMakeCurrent falhou\n"); return; }
   } else {
@@ -4782,6 +4787,7 @@ void DriveTestInput(uint64_t frame);  // test_input.cpp
 
 void Present() {
   if (!g_enabled) return;
+  { thread_local bool once = (DrawThreadPriority(), true); (void)once; }
   FlushPendingUP();
   static long long sceneDelay = std::getenv("NIER_RENDER_TRACE_SCENE") ? std::atoll(std::getenv("NIER_RENDER_TRACE_SCENE")) : -1;
   if (sceneDelay >= 0 && g_traceFrame.load() < 0 && g_building.cmds.size() > 60) {
