@@ -31,6 +31,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern PPCFuncMapping PPCFuncMappings[];
@@ -95,8 +96,8 @@ void on_segv(int, siginfo_t* si, void*) {
   _exit(99);
 }
 
-void fake_target(PPCContext& ctx, uint8_t* base) {
-  Call c{(uint32_t)ctx.ctr.u32, {}, {}};
+void fake_call(PPCContext& ctx, uint8_t* base, uint32_t target) {
+  Call c{target, {}, {}};
   PPCRegister* g[] = {&ctx.r3,&ctx.r4,&ctx.r5,&ctx.r6,&ctx.r7,&ctx.r8,&ctx.r9,&ctx.r10};
   PPCRegister* f[] = {&ctx.f1,&ctx.f2,&ctx.f3,&ctx.f4};
   for (int i = 0; i < 8; ++i) c.r[i] = g[i]->u32;
@@ -159,7 +160,7 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
       value=__builtin_bswap32(value); std::memcpy(base+address,&value,4);
     };
     const unsigned ring=(ctx.r3.u32-kScratch)/64;
-    const unsigned method=((ctx.ctr.u32-kFakeFn)/4-ring)&63;
+    const unsigned method=((target-kFakeFn)/4-ring)&63;
     const uint32_t cursor=kScratch+0x5600+16*ring;
     if (method==2) {
       const uint32_t span=ctx.r6.u32;
@@ -182,6 +183,12 @@ void fake_target(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = base[kScratch+0x5400] ? kScratch + 0x30000 : 0;
   } else if (g_callret_ptr) ctx.r3.u64 = kScratch + 0x8000 + (uint32_t)((h >> 9) % (kScratchSize - 0x10000)) / 16 * 16;
   ctx.f1.f64 = (double)(int64_t)(h % 2001) / 8.0 - 125.0;
+}
+
+// Um stub por destino falso: o código gerado com registradores locais não deixa o alvo em ctx.ctr.
+template <int I> void fake_target(PPCContext& ctx, uint8_t* base) { fake_call(ctx, base, kFakeFn + 4 * I); }
+template <int... I> void install_fakes(uint8_t* table, std::integer_sequence<int, I...>) {
+  ((*(PPCFunc**)(table + (kFakeFn + 4 * I - kCodeBase) * 2) = fake_target<I>), ...);
 }
 
 // Limite de tempo por execução (laço sem fim com memória aleatória): conta como falha.
@@ -509,6 +516,8 @@ Timing measure_time(PPCFunc* orig, PPCFunc* decomp, const PPCContext& in, const 
   return acc;
 }
 
+#include "fixtures_gravacao.h"
+
 int main(int argc, char** argv) {
   const char* pe = getenv("NIER_PE");
   int trials = getenv("NIER_TRIALS") ? atoi(getenv("NIER_TRIALS")) : 2000;
@@ -538,8 +547,7 @@ int main(int argc, char** argv) {
   size_t nfn = 0;
   for (PPCFuncMapping* p = PPCFuncMappings; p->host; ++p, ++nfn)
     *(PPCFunc**)(g_base + ft + (p->guest - kCodeBase) * 2) = p->host;
-  for (int i = 0; i < kFakeCount; ++i)
-    *(PPCFunc**)(g_base + ft + (kFakeFn + 4 * i - kCodeBase) * 2) = fake_target;
+  install_fakes(g_base + ft, std::make_integer_sequence<int, kFakeCount>{});
   map_rw(kScratch, kScratchSize); map_rw(kTls, kTlsSize); map_rw(kStack, kStackSize);
   g_dirty.assign(kImageSize / kPage, 0);
   mprotect(g_base + kImageBase, kImageSize, PROT_READ);
@@ -1291,6 +1299,7 @@ int main(int argc, char** argv) {
         in.r4.u64 = kScratch + key;
       }
       // Cada passo intermediário recebe um ponteiro válido para a área de teste.
+      if (auto it = spec.find("fixture"); it != spec.end()) gravacao_fixture(it->second.kind, e.addr, i, rng, in, s, st);
       for (auto& [key, arg] : spec) {
         if (key.empty() || key[0] != '@') continue;
         std::vector<std::string> parts; size_t q = 1, dot;
