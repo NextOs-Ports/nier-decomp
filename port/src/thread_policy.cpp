@@ -4,6 +4,9 @@
 // demais ficam como estão; o desenho e o render pedem NIER_DRAW_NICE por conta própria (renderer.cpp). NIER_GAME_CORE=1 ainda reserva um núcleo para a lógica.
 #include <dirent.h>
 #include <sched.h>
+#ifndef SCHED_RESET_ON_FORK
+#define SCHED_RESET_ON_FORK 0x40000000
+#endif
 #include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
@@ -40,6 +43,7 @@ struct Policy {
       std::map<int, unsigned long long> last; std::map<int, int> given; int logic = 0, rival = 0, wins = 0;
       // NIER_LOGIC_DECLARED=0 volta à escolha por uso de CPU (demorava de 4 a 8 s e errava de thread na troca de cena).
       const bool declaredOn = Setting("NIER_LOGIC_DECLARED", 1) != 0; int tick = 0;
+      const int fifo = Setting("NIER_FIFO", 0); std::map<int, int> rtGiven;
       for (;;) {
         // Com o papel declarado a vigia olha a cada 250 ms (só um load atômico) e faz a varredura completa a cada 2 s.
         std::this_thread::sleep_for(std::chrono::milliseconds(declaredOn ? 250 : 2000));
@@ -50,6 +54,19 @@ struct Policy {
           if (logic) give(logic, 0);
           give(declared, game); logic = declared;
           std::fprintf(stderr, "[nier-prioridade] lógica declarada: thread %d, mixagem: thread %d\n", declared, mixer);
+        }
+        // NIER_FIFO (bits): 1 lógica, 2 mixagem, 4 desenho. Tempo real leva a thread pronta a um núcleo livre na hora; no CFS a
+        // lógica ficava ~4,5 ms por quadro na fila, parte dela com núcleo ocioso (ftrace de 29/11).
+        if (fifo && declared) {
+          auto rt = [&](int t, int prio) {
+            if (!t || rtGiven[t] == prio) return;
+            sched_param sp{}; sp.sched_priority = prio;
+            if (!sched_setscheduler(t, SCHED_FIFO | SCHED_RESET_ON_FORK, &sp)) std::fprintf(stderr, "[nier-prioridade] FIFO %d: thread %d\n", prio, t);
+            rtGiven[t] = prio;
+          };
+          if (fifo & 1) rt(declared, 2);
+          if (fifo & 2) rt(mixer, 3);
+          if (fifo & 4) for (auto& d : nier_draw_tids) rt(d.load(), 1);
         }
         if (declaredOn && (++tick & 7)) continue;
         std::vector<int> all;
