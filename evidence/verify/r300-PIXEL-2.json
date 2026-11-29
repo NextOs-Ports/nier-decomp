@@ -1,0 +1,63 @@
+{
+ "tool": "nierverify",
+ "trials": 2000,
+ "results": [
+  {
+   "name": "sub_8259CD20",
+   "address": "0x8259CD20",
+   "file": "src/decomp/game/render_queue.cpp",
+   "pass": true,
+   "equal": 2000,
+   "both_faulted": 0,
+   "time_inputs": 64,
+   "orig_ns": 4133.7,
+   "decomp_ns": 669.1,
+   "time_ratio": 0.162,
+   "time_pass": true,
+   "error": ""
+  },
+  {
+   "name": "sub_8259CCE8",
+   "address": "0x8259CCE8",
+   "file": "src/decomp/game/render_queue.cpp",
+   "pass": true,
+   "equal": 2000,
+   "both_faulted": 0,
+   "time_inputs": 64,
+   "orig_ns": 946.1,
+   "decomp_ns": 706.4,
+   "time_ratio": 0.747,
+   "time_pass": true,
+   "error": ""
+  },
+  {
+   "name": "sub_8259C818",
+   "address": "0x8259C818",
+   "file": "src/decomp/game/render_queue.cpp",
+   "pass": true,
+   "equal": 2000,
+   "both_faulted": 0,
+   "time_inputs": 64,
+   "orig_ns": 31.9,
+   "decomp_ns": 14.0,
+   "time_ratio": 0.44,
+   "time_pass": true,
+   "error": ""
+  },
+  {
+   "name": "sub_8259CE88",
+   "address": "0x8259CE88",
+   "file": "src/decomp/game/render_queue.cpp",
+   "pass": true,
+   "equal": 2000,
+   "both_faulted": 0,
+   "time_inputs": 64,
+   "orig_ns": 10004.0,
+   "decomp_ns": 2441.0,
+   "time_ratio": 0.244,
+   "time_pass": true,
+   "error": ""
+  }
+ ],
+ "failed": 0
+}
