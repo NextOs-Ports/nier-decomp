@@ -21,6 +21,20 @@ export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$d
 unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE SDL_VIDEODRIVER NIER_INPUT_SCRIPT
 # o ES exporta SDL_VIDEO_DRIVER=mali (o SDL3 estático do jogo não tem): sem janela SDL, a imagem vai pela ponte do nxgl
 export SDL_VIDEO_DRIVER=offscreen
+# FPS (29/11): a lógica do jogo em tempo real e o desenho com prioridade (lê /proc, sem fixar núcleo); um quadro adiantado.
+export NIER_GAME_RT=1 NIER_DRAW_NICE=-4 NIER_RENDER_AHEAD=1 NXGL_BUFFERS=4
 [ -f "$dir/diag.env" ] && . "$dir/diag.env"  # diagnóstico opcional (captura de tela); ausente no uso normal
-exec ./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
-  --headless --log_file="$dir/logs/runtime.log" --log_level=info > "$dir/logs/console.log" 2>&1
+# Governador "performance" só durante o jogo: o schedutil roda em tempo real e tomava a vez da lógica. O valor lido na
+# entrada volta em qualquer saída (fim normal, erro ou sinal do menu).
+gov=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+old=$(cat "$gov" 2>/dev/null)
+volta() { [ -n "$old" ] && echo "$old" > "$gov" 2>/dev/null; }
+trap 'volta' EXIT
+trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT HUP
+[ -n "$old" ] && echo performance > "$gov" 2>/dev/null
+./nier --game_data_root="$dir/game" --user_data_root="$dir/user-data" --cache_root="$dir/cache" --gpu_plugin=null \
+  --headless --log_file="$dir/logs/runtime.log" --log_level=info > "$dir/logs/console.log" 2>&1 &
+pid=$!
+wait "$pid"
+rc=$?
+exit "$rc"
