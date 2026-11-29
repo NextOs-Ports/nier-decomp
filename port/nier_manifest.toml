@@ -9,3 +9,11 @@ game_root = "game"
 file_path = "game/default.xex"
 out_directory_path = "generated/default"
 includes = ["nier_hints.toml", "nier_hooks.toml"]
+# Registradores do guest em variáveis locais: o clang aloca em registradores do Cortex-A35 em vez de ler e gravar ctx.
+skip_msr = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
+non_argument_as_local = false
+non_volatile_as_local = true
