@@ -2275,7 +2275,7 @@ struct ClusterMesh {
   std::vector<Cl> cl;
   std::vector<std::weak_ptr<const buffers::Payload>> refs;
   std::shared_ptr<struct ClusterJob> job;
-  uint64_t used = 0;
+  uint64_t used = 0; uint32_t frames = 0; bool asked = false;
 };
 struct ClusterJob {
   std::vector<buffers::Ref> inputs; buffers::Ref indices;
@@ -2465,7 +2465,7 @@ struct IndexLodJob {
   std::vector<uint16_t> idx; uint32_t first[kLods]{}, count[kLods]{}; float error[kLods]{};
   bool ok = false; std::atomic<bool> done{false};
 };
-struct IndexLod { std::shared_ptr<IndexLodJob> job; GLuint ibo = 0; bool ok = false; uint64_t used = 0; std::vector<std::weak_ptr<const buffers::Payload>> refs; };
+struct IndexLod { uint32_t frames = 0; std::shared_ptr<IndexLodJob> job; GLuint ibo = 0; bool ok = false; uint64_t used = 0; std::vector<std::weak_ptr<const buffers::Payload>> refs; };
 std::unordered_map<uint64_t, IndexLod> g_indexLods;
 bool BuildIndexLod(IndexLodJob& j) {
   if (j.indices->bytes.size() < size_t(j.indexCount) * 2) return false;
@@ -2526,13 +2526,18 @@ uint32_t BindIndexLod(const Cmd& c, int posInput, float px, bool opaque, size_t&
   static const bool dbg = std::getenv("NIER_SKIN_LOD_DEBUG") != nullptr;
   if (!weld || !c.residentIndices || !c.indexData || c.indexCount < 300 || c.vertexCount < 64) return 0;
   if (c.mode != GL_TRIANGLES && c.mode != GL_TRIANGLE_STRIP) return 0;
-  for (uint32_t i = 0; i < c.inputCount; ++i) if (!c.vertexData[i] || g_transientUsed[i]) return 0;  // g_drawRemap (ossos compactados) é função do valor original: a solda continua valendo
+  for (uint32_t i = 0; i < c.inputCount; ++i) if (!c.vertexData[i] || g_transientUsed[i] || !(c.residentInputs & (1u << i))) return 0;  // g_drawRemap (ossos compactados) é função do valor original: a solda continua valendo
   if (limit <= 0 || px <= 0 || posInput < 0 || uint32_t(posInput) >= c.inputCount) { posInput = -1; px = 0; }
   uint64_t key = c.indexData->serial * 0x9E3779B97F4A7C15ull ^ (uint64_t(opaque) << 1 | uint64_t(posInput >= 0));
   for (uint32_t i = 0; i < c.inputCount; ++i) key = (key ^ c.vertexData[i]->serial) * 1099511628211ull;
   auto [it, inserted] = g_indexLods.try_emplace(key);
-  IndexLod& m = it->second; m.used = g_frames.load();
-  if (inserted) {
+  IndexLod& m = it->second;
+  if (inserted || m.used != g_frames.load()) ++m.frames;
+  m.used = g_frames.load();
+  // Malha dinâmica ganha serial novo a cada mudança: só vale montar o que está parado há 30 quadros (antes a thread de
+  // fundo refazia tudo sem parar, 13 % de um núcleo).
+  static const uint32_t settle = std::getenv("NIER_CLUSTER_SYNC") ? 1 : 30;
+  if (m.frames == settle && !m.job) {
     auto j = std::make_shared<IndexLodJob>();
     j->indices = c.indexData; j->vertexCount = c.vertexCount; j->indexCount = c.indexCount; j->mode = c.mode; j->opaque = opaque;
     j->all.assign(c.vertexData, c.vertexData + c.inputCount);
@@ -2570,8 +2575,11 @@ const ClusterMesh* ClusterFor(const Cmd& c, const Program& p, bool opaque) {
   for (uint32_t i = 0; i < c.inputCount; ++i) key = (key ^ c.vertexData[i]->serial) * 1099511628211ull;
   auto [it, inserted] = g_clusters.try_emplace(key);
   ClusterMesh& m = it->second;
+  if (inserted || m.used != g_frames.load()) ++m.frames;
   m.used = g_frames.load();
-  if (inserted) {
+  static const uint32_t settle = std::getenv("NIER_CLUSTER_SYNC") ? 1 : 15;
+  if (!m.asked && m.frames >= settle) {
+    m.asked = true;
     auto j = std::make_shared<ClusterJob>();
     j->inputs.assign(c.vertexData, c.vertexData + c.inputCount); j->indices = c.indexData;
     j->vertexCount = c.vertexCount; j->indexCount = c.indexCount; j->posInput = p.cull.posInput; j->mode = c.mode; j->opaque = opaque;
@@ -2600,7 +2608,7 @@ const ClusterMesh* ClusterFor(const Cmd& c, const Program& p, bool opaque) {
 }
 void TrimClusters() {
   for (auto it = g_indexLods.begin(); it != g_indexLods.end();) {
-    bool dead = g_frames.load() - it->second.used > 300;
+    bool dead = g_frames.load() - it->second.used > (it->second.job ? 300u : 40u);
     for (auto& r : it->second.refs) if (r.expired()) dead = true;
     if (dead) { if (it->second.ibo) glDeleteBuffers(1, &it->second.ibo); it = g_indexLods.erase(it); } else ++it;
   }
