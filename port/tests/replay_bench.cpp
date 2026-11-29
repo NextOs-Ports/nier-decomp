@@ -31,6 +31,25 @@ int main(int argc, char** argv) {
     if (g_frames.load() % 60 == 0) { TrimBufferObjects(); TrimClusters(); }
   };
   for (int k = 0; k < 5; ++k) { one(); glFinish(); }  // LEVE_OK: banco de medição fora do jogo; aquece shaders/texturas/agrupamentos
+  if (std::getenv("NIER_BENCH_USE")) {  // quem lê cada destino de Resolve
+    for (size_t i = 0; i < frame.cmds.size(); ++i) {
+      const auto& r = frame.cmds[i];
+      if (r.kind != Kind::Resolve || r.fetch == SIZE_MAX) continue;
+      auto d = nier::xenos::DecodeFetch(frame.blob.data() + r.fetch);
+      size_t before = 0, after = 0; uint64_t ps = 0; std::set<uint64_t> pss;
+      for (size_t j = 0; j < frame.cmds.size(); ++j) {
+        const auto& c = frame.cmds[j];
+        if (c.kind != Kind::Draw) continue;
+        for (int t = 0; t < 32; ++t) if ((c.ps->textureMask | c.vs->textureMask) & (1u << t)) {
+          auto f = nier::xenos::DecodeFetch(Field(frame.blob.data() + c.state, kFetchConstants + 24 * t));
+          if (!i && (j % 60) == 5) std::fprintf(stderr, "[nier-uso] desenho %zu ps %016llX mascara %X t%d base %08X %ux%u fmt %u\n", j, (unsigned long long)c.ps->key, c.ps->textureMask, t, f.base, f.width, f.height, unsigned(f.format));
+          if (TexKey(f) >> 32 == TexKey(d) >> 32) { (j < i ? before : after)++; pss.insert(c.ps->key); }
+        }
+      }
+      for (auto k : pss) ps = k;
+      std::fprintf(stderr, "[nier-uso] comando %zu resolve base %08X %ux%u fmt %u flags %X nivel %u: lido antes %zu depois %zu por %zu PS (%016llX)\n", i, d.base, d.width, d.height, unsigned(d.format), r.flags, unsigned(r.level), before, after, pss.size(), (unsigned long long)ps);
+    }
+  }
   if (std::getenv("NIER_BENCH_WELD")) {  // vértices iguais byte a byte nos atributos usados, por desenho
     uint64_t total = 0, used = 0, uniq = 0, uniqPos = 0, indices = 0, acmrOld = 0, acmrNew = 0, uniq3 = 0; std::map<uint32_t, std::array<uint64_t, 4>> by;
     for (const auto& c : frame.cmds) {

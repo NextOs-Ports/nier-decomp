@@ -172,8 +172,15 @@ struct Cmd {
   GLenum mode = GL_TRIANGLES;  // tiras da Xenos viram GL_TRIANGLE_STRIP (reinício = triângulos degenerados): 1/3 dos índices
 };
 struct SkinJob;
+// Sem zerar no resize: o estado por desenho reserva 12,6 KB e só a parte lida na reprodução é escrita.
+template<class T> struct RawAlloc : std::allocator<T> {
+  template<class U> struct rebind { using other = RawAlloc<U>; };
+  template<class U> void construct(U* q) noexcept { ::new (static_cast<void*>(q)) U; }
+  template<class U, class... A> void construct(U* q, A&&... a) { ::new (static_cast<void*>(q)) U(std::forward<A>(a)...); }
+};
+using Blob = std::vector<uint8_t, RawAlloc<uint8_t>>;
 struct Frame {
-  std::vector<uint8_t> blob;
+  Blob blob;
   std::vector<Cmd> cmds;
   std::vector<std::shared_ptr<SkinJob>> skinJobs;  // jobs do skinning deste quadro (donos compartilhados com o pool)
   uint32_t presentInterval = 1;
@@ -192,6 +199,32 @@ size_t Append(Frame& f, const void* p, size_t n) {
   return at;
 }
 
+// Estado do device para um desenho: só o que a reprodução lê (fetch, constantes usadas pelos shaders, booleanas,
+// registradores de alvo/mistura e o índice atual). Antes eram 12,6 KB por desenho, ~5 MB por quadro na vila.
+size_t AppendDrawState(Frame& f, const uint8_t* state, const GuestShader* vs, const GuestShader* ps) {
+  static const bool full = std::getenv("NIER_FULL_STATE") != nullptr || std::getenv("NIER_FRAME_DUMP") != nullptr;
+  if (full) return Append(f, state, kStateSize);
+  auto end = [](const GuestShader* s) {
+    if (s->constEnd < 0) {
+      const size_t lit = 256 - std::min<size_t>(256, s->literals.size() / 4); int e = 0;
+      for (uint16_t r : s->constMap) if (r < lit) e = std::max(e, int(r) + 1);
+      if (s->relativeConstants) e = 256;
+      s->constEnd = e;
+    }
+    return uint32_t(s->constEnd) * 16;
+  };
+  const size_t at = (f.blob.size() + 15) & ~size_t(15);
+  f.blob.resize(at + kStateSize);
+  uint8_t* d = f.blob.data() + at;
+  auto copy = [&](uint32_t off, uint32_t n) { std::memcpy(d + (off - kStateBegin), state + (off - kStateBegin), n); };
+  copy(kFetchConstants, kVertexConstants - kFetchConstants);
+  copy(kVertexConstants, end(vs));
+  copy(kPixelConstants, end(ps));
+  copy(kBoolConstants, 32);
+  copy(kSurfaceInfo, 0x2950 - kSurfaceInfo);
+  copy(kIndexBuffer, 4);
+  return at;
+}
 Frame g_building, g_inflight;
 std::mutex g_queueMutex;
 std::condition_variable g_queueCv;
@@ -300,6 +333,10 @@ struct TopDraw { uint32_t indices, vertices; uint8_t prim, cls; uint32_t vs, ps;
 std::vector<TopDraw> g_topDraws;  // só no perfil: desenhos da janela, para o top 10 por índices
 uint8_t g_drawClassCurrent = 0;
 uint64_t g_culledDraws = 0, g_culledIndices = 0, g_cullEval = 0, g_cullNoPattern = 0, g_cullNoData = 0;
+bool g_shadowHold = false;  // quadro que reaproveita o mapa/máscara de sombra do anterior (NIER_SHADOW_RATE)
+uint64_t g_shadowDrawn = ~0ull;  // último quadro em que a sombra foi desenhada
+uint32_t g_shadowDraws = 0;
+std::set<uint64_t> g_shadowMasks;
 bool g_skipPrepass = false, g_skipShadow = false, g_sortByProgram = false;
 uint32_t g_fboBinds = 0;  // por janela de perfil (troca de alvo = recarga/gravação de tiles na Mali)
 void BindFbo(GLuint id) { if (g_gl.fbo != id) { g_gl.fbo = id; ++g_fboBinds; glBindFramebuffer(GL_FRAMEBUFFER, id); } }
@@ -3573,7 +3610,7 @@ void EndDump(const Frame& work) {
   for (auto& [serial, d] : payloads) {
     w.pod(serial); w.pod(d->sample); w.pod(d->input); w.pod(d->endian); w.pod(d->count); w.pod(d->layout); w.vec(d->raw); w.vec(d->bytes);
   }
-  w.vec(work.blob); w.pod(work.presentInterval);
+  w.vec(std::vector<uint8_t>(work.blob.begin(), work.blob.end())); w.pod(work.presentInterval);
   w.pod(uint64_t(work.cmds.size()));
   for (const auto& c : work.cmds) {
     w.pod(c.kind); w.pod(uint64_t(c.vs ? c.vs->key ^ 1 : 0)); w.pod(uint64_t(c.ps ? c.ps->key ^ 2 : 0)); w.str(c.skipReason ? c.skipReason : "");
@@ -3627,7 +3664,7 @@ bool LoadFrameDump(const char* path, Frame& frame) {
     d->layout = r.pod<buffers::Layout>(); d->raw = r.vec<uint8_t>(); d->bytes = r.vec<uint8_t>(); d->cacheable.store(true);
     payloads[d->serial] = d;
   }
-  frame.blob = r.vec<uint8_t>(); frame.presentInterval = r.pod<uint32_t>();
+  { auto v = r.vec<uint8_t>(); frame.blob.assign(v.begin(), v.end()); } frame.presentInterval = r.pod<uint32_t>();
   static std::vector<std::string> reasons;
   for (uint64_t k = 0, nc = r.pod<uint64_t>(); k < nc && r.ok; ++k) {
     Cmd c{r.pod<Kind>()};
@@ -3706,6 +3743,23 @@ uint32_t ReplayFrameCore(Frame& work) {
   }
   PrepareFrameStreams(work);
   PlanDirectPasses(work);
+  // Sombra dinâmica em quadros alternados (NIER_SHADOW_RATE, padrão 2 no Vulkan): no quadro de descanso o mapa e a
+  // máscara (alvo direto de tela) ficam como estavam; a composição usa a máscara do quadro anterior.
+  {
+#ifdef NIER_RENDER_VULKAN
+    static const int rate = std::getenv("NIER_SHADOW_RATE") ? std::atoi(std::getenv("NIER_SHADOW_RATE")) : 2;
+#else
+    static const int rate = std::getenv("NIER_SHADOW_RATE") ? std::atoi(std::getenv("NIER_SHADOW_RATE")) : 1;
+#endif
+    g_shadowMasks.clear();
+    bool loose = false;
+    if (rate > 1 && !g_skipShadow)
+      for (size_t k = 0; k < work.cmds.size(); ++k)
+        if (work.cmds[k].kind == Kind::Draw && g_drawClass[k] == 4) { if (g_redirects[k].key) g_shadowMasks.insert(g_redirects[k].key); else loose = true; }
+    static std::set<uint64_t> lastMasks; static int held = 0;
+    g_shadowHold = rate > 1 && !loose && !g_shadowMasks.empty() && g_shadowMasks == lastMasks && held < rate - 1 && g_shadowDrawn + 1 + uint64_t(held) == g_frames.load();
+    if (g_shadowHold) ++held; else { held = 0; lastMasks = g_shadowMasks; if (!g_shadowMasks.empty()) g_shadowDrawn = g_frames.load(); }
+  }
   for (size_t oi = 0; oi < g_order.size(); ++oi) {
     size_t i = g_order[oi];
     const Cmd& c = work.cmds[i];
@@ -3722,6 +3776,8 @@ uint32_t ReplayFrameCore(Frame& work) {
     else {
       uint8_t cls = g_drawClass[i];
       if (cls == 2 && g_skipPrepass) { ++g_skippedPrepass; continue; }
+      if (g_shadowHold && (cls == 1 || cls == 4 || g_shadowMasks.count(g_redirects[i].key))) { ++g_skippedShadow; continue; }
+      if (cls == 1 || cls == 4) ++g_shadowDraws;
       if (cls == 1 && g_skipShadow) { ++g_skippedShadow; continue; }
       if (cls == 4 && g_skipShadow) {
         // recepção de sombra sem mapa de sombra: o destino (máscara) fica branco = tudo iluminado
@@ -4172,7 +4228,7 @@ const Config& Settings() { return g_config; }
 // C1-H3: cache de triangulação na thread de captura. Malhas estáticas mandam o mesmo IB todo quadro: a chave é
 // (endereço físico, contagem, 16/32 bits, primitiva) e a validação é memcmp dos bytes brutos (muito mais barato que
 // trocar bytes + triangular ~550 mil índices/quadro no A53). NIER_NO_TRI_CACHE=1 desliga (A/B).
-struct TriCacheEntry { uint64_t used = 0, revision = 0; std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
+struct TriCacheEntry { uint64_t used = 0, revision = 0, checked = 0; uint32_t stable = 0; std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
 std::unordered_map<uint64_t, TriCacheEntry> g_triCache;
 uint64_t g_triRevision = 0;
 // C1-H4: inicia o skinning do desenho recém-gravado (thread do jogo). st = estado copiado deste comando.
@@ -4287,7 +4343,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   recordTimer.Mark(6);
   if (!PrepareShaders(c, device)) return;
   recordTimer.Mark(0);
-  c.state = Append(g_building, state, kStateSize);
+  c.state = AppendDrawState(g_building, state, c.vs, c.ps);
   ApplyMaterialConstants(device, g_building.blob.data() + c.state);
   recordTimer.Mark(1);
   const uint8_t* copy = g_building.blob.data() + c.state;
@@ -4312,7 +4368,22 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
     if (!noTriCache) {
       auto hit = g_triCache.find(triKey);
       if (hit != g_triCache.end()) hit->second.used = g_bufferRecordingFrame;
-      if (hit != g_triCache.end() && hit->second.raw.size() == size_t(count) * bytes && std::memcmp(hit->second.raw.data(), src, hit->second.raw.size()) == 0) {
+      bool same = hit != g_triCache.end() && hit->second.raw.size() == size_t(count) * bytes;
+      if (same) {
+        auto& e = hit->second;
+        const size_t n = e.raw.size();
+        // Índice parado há 60 quadros: confere 1/8 do conteúdo por quadro (tudo a cada 8); uma vez por quadro basta.
+        static const bool fullCheck = std::getenv("NIER_FULL_CHECK") != nullptr;
+        if (!fullCheck && e.stable >= 60 && n >= 512) {
+          if (e.checked != g_bufferRecordingFrame) {
+            const size_t part = n / 8, k = size_t(g_bufferRecordingFrame + (c.indexAddress >> 6)) % 8, from = k * part;
+            same = std::memcmp(e.raw.data() + from, src + from, k == 7 ? n - from : part) == 0;
+          }
+        } else same = std::memcmp(e.raw.data(), src, n) == 0;
+        if (same) { if (e.checked != g_bufferRecordingFrame) { e.checked = g_bufferRecordingFrame; if (e.stable < 1000) ++e.stable; } }
+        else e.stable = 0;
+      }
+      if (same) {
         ++g_triHits;
         revision = hit->second.revision;
         triCached = &hit->second.tri; g_triMode = hit->second.mode;
@@ -4348,6 +4419,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
       auto& e = g_triCache[triKey];
       revision = e.revision = ++g_triRevision;
       e.used = g_bufferRecordingFrame;
+      e.stable = 0; e.checked = g_bufferRecordingFrame;
       e.raw.assign(src, src + size_t(count) * bytes); e.tri = g_triIndices; e.lo = lo; e.hi = hi; e.mode = g_triMode;
       ++g_triMisses;
     }

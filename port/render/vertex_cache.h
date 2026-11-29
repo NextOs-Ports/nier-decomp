@@ -176,13 +176,26 @@ inline uint64_t Sample(const uint8_t* p, uint32_t stride, uint32_t count, uint32
   }
 }
 
+// Um quarto das mesmas 16 posições (conferência rotativa de buffers parados).
+inline uint64_t SamplePart(const uint8_t* p, uint32_t stride, uint32_t count, uint32_t element, uint32_t part) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  const uint32_t n = std::min(16u, count);
+  for (uint32_t i = part; i < n; i += 4) {
+    const uint8_t* at = p + (count <= 16 ? i : uint64_t(i) * (count - 1) / 15) * stride;
+    uint32_t j = 0;
+    for (; j + 4 <= element; j += 4) { uint32_t w; std::memcpy(&w, at + j, 4); h = (h ^ w) * 0x100000001b3ull; }
+    if (j < element) { uint32_t w = 0; std::memcpy(&w, at + j, element - j); h = (h ^ w) * 0x100000001b3ull; }
+  }
+  return h;
+}
+
 template<unsigned Width>
 inline void CopyStrided(uint8_t* dst, const uint8_t* src, uint32_t count, uint32_t stride) {
   for (uint32_t i = 0; i < count; ++i, dst += Width, src += stride)
     std::memcpy(dst, src, Width);
 }
 class Cache {
-  struct Entry { Ref data; std::list<Key>::iterator age; uint64_t lastFrame; unsigned stableFrames; };
+  struct Entry { Ref data; std::list<Key>::iterator age; uint64_t lastFrame; unsigned stableFrames; uint64_t checked = 0; unsigned quiet = 0; std::array<uint64_t, 4> parts{}; };
   using Entries = std::unordered_map<Key, Entry, KeyHash>;
   Entries entries_;
   // Unordered-map nodes remain stable across rehash. The recording thread
@@ -201,8 +214,20 @@ class Cache {
   size_t resident_bytes() const { return bytes_; } // recording thread only
   void Clear() { recent_.fill(nullptr); entries_.clear(); age_.clear(); bytes_ = 0; }
   template<class Build> Ref Get(const Key& key, const uint8_t* source, uint64_t frame, Build build, uint64_t revision = 0) {
-    const uint64_t sample = revision ? revision : Sample(source, key.stride, key.count, key.element);
     auto& hint = recent_[RecentSlot(key)];
+    // Buffer sem mudança há 60 quadros: basta um quarto das amostras por quadro, uma vez por quadro (sombra e cena
+    // usam os mesmos vértices). As 16 posições continuam cobertas a cada 4 quadros.
+    static const bool fullCheck = std::getenv("NIER_FULL_CHECK") != nullptr;
+    if (!revision && !fullCheck && hint && hint->first == key && hint->second.quiet >= 60) {
+      auto& e = hint->second;
+      const uint32_t part = uint32_t(frame) & 3;
+      if (e.checked == frame || SamplePart(source, key.stride, key.count, key.element, part) == e.parts[part]) {
+        if (e.checked != frame) { e.checked = frame; age_.splice(age_.end(), age_, e.age); }
+        hits.fetch_add(1, std::memory_order_relaxed);
+        return e.data;
+      }
+    }
+    const uint64_t sample = revision ? revision : Sample(source, key.stride, key.count, key.element);
     if (!hint || !(hint->first == key)) {
       auto it = entries_.find(key);
       hint = it == entries_.end() ? nullptr : &*it;
@@ -214,6 +239,11 @@ class Cache {
         if (entry.stableFrames < 2 && entry.lastFrame != frame) {
           entry.lastFrame = frame;
           if (++entry.stableFrames == 2) old->cacheable.store(true, std::memory_order_relaxed);
+        }
+        if (entry.checked != frame) {
+          entry.checked = frame;
+          if (!revision && entry.quiet < 60 && ++entry.quiet == 60)
+            for (uint32_t k = 0; k < 4; ++k) entry.parts[k] = SamplePart(source, key.stride, key.count, key.element, k);
         }
         age_.splice(age_.end(), age_, entry.age);
         hits.fetch_add(1, std::memory_order_relaxed);
