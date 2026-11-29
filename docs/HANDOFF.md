@@ -1,5 +1,20 @@
 # Continuação do NieR de Xbox 360
 
+## Missão 300 interrompida em 29/11/2026 ~19h (PC reiniciado pelo dono)
+
+Instalado no 132: `nier` `70df7849` (equipe dos 30 FPS; o anterior está em `rollback-e30-9475fb43`). A missão 300
+(reconstruir funções quentes) **não foi integrada nem medida**. Estado de cada branch:
+
+- `equipe/r300-maestro` (esta): **receita única de build `tools/nextos/build-nier.sh`** (regra do dono: toda build sai
+  dela, com conferência que falha) + reverb em blocos com as operações simples em float (memória igual byte a byte no A35, 1,30×).
+- `equipe/r300-PIXEL`: lotes 1 (21 funções da thread de gravação) e 2 (4 funções), aprovados no `nierverify` com tempo
+  menor no x86, mais a correção do comparador (`verify_main.cpp`: destino de chamada indireta com o ctr local). Falta o A×B no .132 feito pela receita.
+- `equipe/r300-turbo`: consultas da lógica (esfera e outras), ver o fecho do TURBO em `nier-team/e30/entregas/`.
+
+Lições medidas: reescrever VMX com as mesmas operações SIMDe da tradução ficou **mais lento** (1,08× e 2×); só rende
+mudar o algoritmo. Ao retomar: `tools/nextos/build-nier.sh` com as rodadas `evidence/verify/r300-*.json` de cada
+branch, um par A×B na vila a 400 MHz (`nier-team/e30/lab`) e instalar só se não piorar. Listas por thread e donos: `nier-team/e30/r300/`.
+
 ## Equipe dos 30 FPS em 29/11/2026, 14h–17h (branch equipe/integra-20261129)
 
 O 132 está com `nier` `70df7849`, que soma a lógica declarada, a colisão compacta, o índice de materiais e o reverb em
