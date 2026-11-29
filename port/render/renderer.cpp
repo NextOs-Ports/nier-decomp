@@ -1287,12 +1287,23 @@ void CharacterDiffuseVariant(std::string& source, uint64_t vs, uint64_t ps) {
   }
 #endif
 }
+double g_programMs = 0; bool g_programDeferable = false;  // orçamento de criação do quadro
 Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = false, bool alphaTest = true, int skinConst = 0, int relBase = -1, uint64_t gammaChannels = 0, uint32_t hdrChannels = 0, bool noDiscard = false) {
   ProgramKey key{(vs->key * 0x9E3779B97F4A7C15ull ^ ps->key) + (flat ? 1 : 0) + (alphaTest ? 0 : 2) + (uint64_t(skinConst) << 3) + (relBase >= 0 ? 4 : 0) + (noDiscard ? (1ull << 62) : 0), gammaChannels, hdrChannels};
   auto it = g_programs.find(key);
   if (it != g_programs.end()) return it->second.id ? &it->second : nullptr;
   static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
   const auto linkStart = timeShaders ? Clock::now() : Clock::time_point{};
+  // Durante o jogo, no máximo ~12 ms de programas novos por quadro em desenho 3D opaco: o resto entra nos próximos
+  // (até 6 quadros depois). Sem isso um giro de câmera cria ~20 de uma vez e congela 200 ms. NIER_PROGRAM_BUDGET=0 desliga.
+  static const double budget = std::getenv("NIER_PROGRAM_BUDGET") ? std::atof(std::getenv("NIER_PROGRAM_BUDGET")) : 12.0;
+  if (budget > 0 && g_programDeferable && g_programs.size() > 40 && g_programMs >= budget) {
+    static std::unordered_map<uint64_t, uint64_t> firstAsk;
+    if (firstAsk.size() > 4096) firstAsk.clear();
+    auto [ask, fresh] = firstAsk.try_emplace(key.shader ^ key.gamma * 31 ^ key.hdr, g_frames.load());
+    if (g_frames.load() - ask->second < 6) return nullptr;
+  }
+  struct Spent { Clock::time_point t = Clock::now(); ~Spent() { g_programMs += Ms(t, Clock::now()); } } spent;
   Program& p = g_programs[key];
   p.lod = ParseConstantLod(vs->source,ps->source);
   if(p.lod.index>=0) { if(size_t(p.lod.index)<vs->constMap.size())p.lod.index=vs->constMap[p.lod.index];else p.lod.index=-1; }
@@ -1353,7 +1364,9 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   }
   p.dynIndex = vsSource.find("VC[nx_clamp_int(") != std::string::npos || vsSource.find("VT0[int(") != std::string::npos ||
                vsSource.find("[int(clamp(uv.x") != std::string::npos;
+  const auto linkText = timeShaders ? Clock::now() : Clock::time_point{};
   p.cull = CullInfoFor(*vs);
+  const auto linkCull = timeShaders ? Clock::now() : Clock::time_point{};
   for (size_t at = 0; (at = vsSource.find(" vr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
   for (size_t at = 0; (at = vsSource.find(" sr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
   GLuint v = CompileShader(GL_VERTEX_SHADER, vsSource.c_str(), vn), f = CompileShader(GL_FRAGMENT_SHADER, flat ? flatPs : psSource.c_str(), pn);
@@ -1362,7 +1375,9 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   glAttachShader(p.id, v); glAttachShader(p.id, f);
   for (uint32_t i = 0; i < vs->inputs.size() && i < kMaxInputs; ++i) glBindAttribLocation(p.id, i, ("a" + std::to_string(i)).c_str());
   ++g_programsLinked;
+  const auto linkComp = timeShaders ? Clock::now() : Clock::time_point{};
   glLinkProgram(p.id);  // LEVE_OK: ligar só na 1ª vez do programa (cache g_programs)
+  const auto linkDone = timeShaders ? Clock::now() : Clock::time_point{};
   glDeleteShader(v); glDeleteShader(f);
   GLint ok = 0;
   glGetProgramiv(p.id, GL_LINK_STATUS, &ok);
@@ -1424,8 +1439,8 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   if (p.pc >= 0 && p.pcCount > 1) p.pcSeq = glGetUniformLocation(p.id, ("PC[" + std::to_string(p.pcCount - 1) + "]").c_str()) == p.pc + p.pcCount - 1 && glGetUniformLocation(p.id, "PC[1]") == p.pc + 1;
   if (timeShaders) {
     const double took = Ms(linkStart, Clock::now());
-    if (took >= 10) std::fprintf(stderr,"[nier-shader-time] program %016llx %016llx %.2f ms\n",
-                                (unsigned long long)vs->key, (unsigned long long)ps->key, took);
+    if (took >= 5) std::fprintf(stderr,"[nier-shader-time] program %016llx %016llx %.2f ms (texto %.1f mvp %.1f conversão %.1f ligação %.1f)\n",
+                                (unsigned long long)vs->key, (unsigned long long)ps->key, took, Ms(linkStart, linkText), Ms(linkText, linkCull), Ms(linkCull, linkComp), Ms(linkComp, linkDone));
   }
   return &p;
 }
@@ -2997,6 +3012,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   static const bool gammaInShader = std::getenv("NXGL_GAMMA_SHADER") != nullptr;
   if (gammaInShader) gammaTex = 0;
 #endif
+  g_programDeferable = !c.up && !rd.key && g_drawClassCurrent == 0;
   Program* p = ProgramFor(c.vs, c.ps, (flat3d || (diag && diagFlat) || g_abMode == 4 || (g_abMode == 13 && personagem)) && !c.up, keepAlphaTest || (colorControl & 8), skinConst, relBase, gammaCh & ~gammaTex, hdrCh, g_abMode == 14 && personagem);
   if (!c.up && g_drawClassCurrent == 0 && !c.ps->constMap.empty() && c.ps->constMap[0] == 0) { const uint8_t* pc = Field(state, kPixelConstants); g_expPc0[0] = BEF(pc); g_expPc0[1] = BEF(pc + 4); g_expPc0[2] = BEF(pc + 8); }
   if (c.up && BE32(Field(state, kBlendControl)) == 0x00010706 && c.ps->textureMask == 1 && c.inputCount >= 3) {
@@ -3015,7 +3031,7 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       const uint8_t* pc = Field(state, kPixelConstants);
       if (n < 6 && !c.ps->constMap.empty() && c.ps->constMap[0] == 0) { ++n; std::fprintf(stderr, "[nier-pc0] quadro %llu ps %016llX up %d PC0 %.4g %.4g %.4g %.4g\n", (unsigned long long)g_frames.load(), (unsigned long long)c.ps->key, int(c.up), BEF(pc), BEF(pc + 4), BEF(pc + 8), BEF(pc + 12)); } } }
   if (diag) { if (!diagDepth) glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND); glColorMask(1, 1, 1, 1); g_gl.fixedValid = false; }
-  if (!p) { Skip("programa não compilou/linkou"); return; }
+  if (!p) { if (!g_programDeferable) Skip("programa não compilou/linkou"); return; }
   g_skinPx = 0;
   if (!c.up && !diag && SkinOffscreen(f, c, *p, state)) return;
   UseProgram(p->id);
@@ -3907,6 +3923,7 @@ bool IsVillageGroundMist(const Frame& frame, const Cmd& c) {
   return true;
 }
 uint32_t ReplayFrameCore(Frame& work) {
+  g_programMs = 0;
   g_mainTarget = 0;
   for (auto& [k, t] : g_targets) t.pendingClears.clear();  // limpeza pendente não atravessa o quadro
   g_runIdx = 0;

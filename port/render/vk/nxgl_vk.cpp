@@ -2137,7 +2137,19 @@ void nxglClearDepthf(GLfloat d) { S.clearDepth = d; }
 void nxglColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { S.colorMask = uint8_t((r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0)); }
 void nxglCompileShader(GLuint shader) {
   auto& s = g_shaders[shader];
-  auto c = nier::render::vk::ConvertEssl(s.src, s.type == GL_VERTEX_SHADER ? nier::render::vk::Stage::Vertex : nier::render::vk::Stage::Fragment);
+  // O mesmo VS/PS aparece em vários pares: a conversão (4 ms no A35) fica guardada pela fonte.
+  static std::unordered_map<std::string, nier::render::vk::Converted> memo;
+  static size_t memoBytes = 0;
+  const bool vertex = s.type == GL_VERTEX_SHADER;
+  std::string key = (vertex ? "v" : "f") + s.src;
+  auto found = memo.find(key);
+  if (found == memo.end()) {
+    auto fresh = nier::render::vk::ConvertEssl(s.src, vertex ? nier::render::vk::Stage::Vertex : nier::render::vk::Stage::Fragment);
+    if (memoBytes > (12u << 20)) { memo.clear(); memoBytes = 0; }
+    memoBytes += key.size() + fresh.source.size();
+    found = memo.emplace(std::move(key), std::move(fresh)).first;
+  }
+  auto c = found->second;
   s.ok = c.ok; s.log = c.error; s.prepared = std::move(c);  // a compilação de verdade (SPIR-V) é no link, já com as posições de atributo
 }
 
