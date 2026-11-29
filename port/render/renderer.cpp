@@ -4329,6 +4329,22 @@ bool SnapshotInputs(Cmd& c, const uint8_t* state, int64_t first, uint32_t count,
     std::memcpy(frozenFetch, vfetch, sizeof frozenFetch);
     vfetch = frozenFetch;
   }
+  if (cachedInputs && g_bufferSnapshots.lean && first >= 0) {  // pede à memória os nós do cache deste desenho antes de conferi-los
+    buffers::Key keys[kMaxInputs]; const uint8_t* sources[kMaxInputs];
+    const bool half = g_vertexHalf.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < c.inputCount; ++i) {
+      const VertexInput& in = c.vs->inputs[i];
+      const uint8_t* vf = vfetch + std::min<uint32_t>(in.slot, 95) * 8;
+      const uint8_t* b = Physical(BE32(vf) & ~3u, 4);
+      sources[i] = nullptr;
+      if (!b) continue;
+      b += size_t(first) * in.stride * 4;
+      keys[i] = buffers::Cache::VertexKey(in, b, BE32(vf + 4) & 3, count, half);
+      sources[i] = b + size_t(in.offset) * 4;
+      g_bufferSnapshots.PrefetchSlot(keys[i]);
+    }
+    for (uint32_t i = 0; i < c.inputCount; ++i) if (sources[i]) g_bufferSnapshots.PrefetchNode(keys[i], sources[i]);
+  }
   for (uint32_t i = 0; i < c.inputCount; ++i) {
     VertexInput in = c.vs->inputs[i];
     const uint8_t* base;

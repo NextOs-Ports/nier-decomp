@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <list>
 #include <memory>
@@ -195,7 +196,7 @@ inline void CopyStrided(uint8_t* dst, const uint8_t* src, uint32_t count, uint32
     std::memcpy(dst, src, Width);
 }
 class Cache {
-  struct Entry { Ref data; std::list<Key>::iterator age; uint64_t lastFrame; unsigned stableFrames; uint64_t checked = 0; unsigned quiet = 0; std::array<uint64_t, 4> parts{}; };
+  struct Entry { Ref data; std::list<Key>::iterator age; uint64_t lastFrame; unsigned stableFrames; uint64_t checked = 0, touched = 0; unsigned quiet = 0; std::array<uint64_t, 4> parts{}; };
   using Entries = std::unordered_map<Key, Entry, KeyHash>;
   Entries entries_;
   // Unordered-map nodes remain stable across rehash. The recording thread
@@ -209,6 +210,21 @@ class Cache {
   size_t bytes_ = 0, limit_;
   uint64_t serial_ = 0;
  public:
+  // NIER_CAPTURE_LEAN=1: a lista LRU só anda a cada 16 quadros por buffer (o splice toca 4 linhas de cache por acerto,
+  // ~1.400 por quadro) e os nós do desenho são pedidos à memória antes do uso. A ordem de despejo continua LRU com folga
+  // de 16 quadros; conteúdo devolvido idêntico.
+  bool lean = std::getenv("NIER_CAPTURE_LEAN") && std::atoi(std::getenv("NIER_CAPTURE_LEAN"));
+  void Touch(Entry& e, uint64_t frame) {
+    if (lean && frame - e.touched < 16) return;
+    e.touched = frame; age_.splice(age_.end(), age_, e.age);
+  }
+  // Pré-carga em dois passos: atalho da chave e, se ele já aponta para um nó, o nó e o começo da amostra.
+  void PrefetchSlot(const Key& key) const { if (lean) __builtin_prefetch(&recent_[RecentSlot(key)]); }
+  void PrefetchNode(const Key& key, const uint8_t* source) const {
+    if (!lean) return;
+    if (const auto* n = recent_[RecentSlot(key)]) { const auto* b = reinterpret_cast<const char*>(n); __builtin_prefetch(b); __builtin_prefetch(b + 64); __builtin_prefetch(b + 128); }
+    __builtin_prefetch(source);
+  }
   std::atomic<uint64_t> hits{0}, misses{0}, converted{0}, missChanged{0}, missNewKey{0};
   explicit Cache(size_t limit = 64u << 20) : limit_(limit) {}
   size_t resident_bytes() const { return bytes_; } // recording thread only
@@ -222,7 +238,7 @@ class Cache {
       auto& e = hint->second;
       const uint32_t part = uint32_t(frame) & 3;
       if (e.checked == frame || SamplePart(source, key.stride, key.count, key.element, part) == e.parts[part]) {
-        if (e.checked != frame) { e.checked = frame; age_.splice(age_.end(), age_, e.age); }
+        if (e.checked != frame) { e.checked = frame; Touch(e, frame); }
         hits.fetch_add(1, std::memory_order_relaxed);
         return e.data;
       }
@@ -245,7 +261,7 @@ class Cache {
           if (!revision && entry.quiet < 60 && ++entry.quiet == 60)
             for (uint32_t k = 0; k < 4; ++k) entry.parts[k] = SamplePart(source, key.stride, key.count, key.element, k);
         }
-        age_.splice(age_.end(), age_, entry.age);
+        Touch(entry, frame);
         hits.fetch_add(1, std::memory_order_relaxed);
         return old;
       }
@@ -280,17 +296,20 @@ class Cache {
     }
     if (cost <= limit_) {
       age_.push_back(key);
-      hint = &*entries_.emplace(key, Entry{data, std::prev(age_.end()), frame, 1}).first;
+      hint = &*entries_.emplace(key, Entry{data, std::prev(age_.end()), frame, 1, 0, frame}).first;
       bytes_ += cost;
     }
     return data; // outstanding frames keep evicted snapshots alive
   }
-  Ref Vertex(const VertexInput& in, const uint8_t* base, uint32_t endian, uint32_t count, bool half, uint64_t frame = 0) {
-    uint32_t element = ElementBytes(in.format);
-    const uint8_t* source = base + size_t(in.offset) * 4;
-    uint64_t descriptor = in.format | (uint64_t(endian) << 8) | (uint64_t(in.isSigned) << 10) |
+  static Key VertexKey(const VertexInput& in, const uint8_t* base, uint32_t endian, uint32_t count, bool half) {
+    const uint64_t descriptor = in.format | (uint64_t(endian) << 8) | (uint64_t(in.isSigned) << 10) |
       (uint64_t(in.isInteger) << 11) | (uint64_t(half) << 12) | (uint64_t(uint32_t(in.expAdjust)) << 32);
-    Key key{uintptr_t(source), descriptor, in.stride * 4, count, element};
+    return {uintptr_t(base + size_t(in.offset) * 4), descriptor, in.stride * 4, count, ElementBytes(in.format)};
+  }
+  Ref Vertex(const VertexInput& in, const uint8_t* base, uint32_t endian, uint32_t count, bool half, uint64_t frame = 0) {
+    const Key key = VertexKey(in, base, endian, count, half);
+    const uint32_t element = key.element;
+    const uint8_t* source = base + size_t(in.offset) * 4;
     return Get(key, source, frame, [&](Payload& p) {
       p.input = in; p.input.stride = element / 4; p.input.offset = 0;
       p.endian = endian; p.count = count; p.layout = NativeLayout(in, half);
