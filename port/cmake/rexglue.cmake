@@ -118,6 +118,7 @@ add_custom_command(
     OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
            ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
     COMMAND $<TARGET_FILE:rex::rexglue> codegen ${CMAKE_CURRENT_SOURCE_DIR}/nier_manifest.toml
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/../tools/recomp/funclet_r12.py ${CMAKE_CURRENT_SOURCE_DIR}/generated/default
     DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.d"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Generating recompiled code for nier"
