@@ -422,10 +422,15 @@ void Skip(const char* reason) {
   if (++g_skipReasons[reason] == 1) std::fprintf(stderr, "[nier-gl] desenho pulado: %s\n", reason);
 }
 
-GLuint CompileShader(GLenum type, const char* source, const char* name) {
+GLuint StartShader(GLenum type, const char* source) {
   GLuint s = glCreateShader(type);
   glShaderSource(s, 1, &source, nullptr);
   glCompileShader(s);  // LEVE_OK: compilar só na 1ª vez do programa (cache g_programs por chave VS/PS) e no init do blit
+  return s;
+}
+
+GLuint CompileShader(GLenum type, const char* source, const char* name) {
+  const GLuint s = StartShader(type, source);
   GLint ok = 0;
   glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
   if (!ok) {
@@ -679,6 +684,7 @@ GLuint White() {
 double g_pResolve = 0; uint32_t g_resolves = 0, g_resolveCopies = 0;
 double g_pTarget = 0, g_pState = 0, g_pBuffers = 0, g_pDraw = 0, g_pFinish = 0;
 double Ms(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+inline uint64_t ThreadCpuNs() { timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts); return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec); }
 double StallThreshold() {
   static const double ms = [] {
     const char* value = std::getenv("NIER_STALL_MS");
@@ -906,6 +912,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   }
   const bool pot = (t.width & (t.width - 1)) == 0 && (t.height & (t.height - 1)) == 0;
   std::vector<xenos::MipPixels> authored;
+  const auto mipStart = mipCount ? Clock::now() : Clock::time_point{};
   for (unsigned level = 0; level < mipCount; ++level) {
     const auto& region = mipRegions[level];
     auto& m = authored.emplace_back();
@@ -915,6 +922,8 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
       break;
     }
   }
+  const double mipDecodeMs = mipCount ? Ms(mipStart, Clock::now()) : 0;
+  g_decodeMs += mipDecodeMs;
 #ifdef NIER_RENDER_VULKAN
   if (compactNormal) {
     for (auto& level : authored) xenos::PackCtx1RG(level.rgba);
@@ -957,7 +966,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   tex.glFormat = glFormat;
   ++tex.uploads;
-  g_uploadMs += std::chrono::duration<double, std::milli>(Clock::now() - tu).count();
+  g_uploadMs += Ms(tu, Clock::now()) - mipDecodeMs;
   const bool pointMin = filters != 255 && ((filters >> 2) & 3) == 0;
   const bool blendMips = filters != 255 && ((filters >> 4) & 3) == 1;
   GLenum minFilter = pointMin ? GL_NEAREST : GL_LINEAR;
@@ -1432,7 +1441,9 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   auto it = g_programs.find(key);
   if (it != g_programs.end()) return it->second.id ? &it->second : nullptr;
   static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
+  static const bool timeAll = timeShaders && std::atoi(std::getenv("NIER_SHADER_TIMING")) >= 2;
   const auto linkStart = timeShaders ? Clock::now() : Clock::time_point{};
+  const uint64_t linkCpu = timeAll ? ThreadCpuNs() : 0;
   // Durante o jogo, no máximo ~12 ms de programas novos por quadro em desenho 3D opaco: o resto entra nos próximos
   // (até 6 quadros depois). Sem isso um giro de câmera cria ~20 de uma vez e congela 200 ms. NIER_PROGRAM_BUDGET=0 desliga.
   static const double budget = std::getenv("NIER_PROGRAM_BUDGET") ? std::atof(std::getenv("NIER_PROGRAM_BUDGET")) : 12.0;
@@ -1508,7 +1519,13 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   const auto linkCull = timeShaders ? Clock::now() : Clock::time_point{};
   for (size_t at = 0; (at = vsSource.find(" vr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
   for (size_t at = 0; (at = vsSource.find(" sr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
-  GLuint v = CompileShader(GL_VERTEX_SHADER, vsSource.c_str(), vn), f = CompileShader(GL_FRAGMENT_SHADER, flat ? flatPs : psSource.c_str(), pn);
+  const char* const fragmentSource = flat ? flatPs : psSource.c_str();
+#ifdef NIER_RENDER_VULKAN
+  // The Vulkan link checks both translations. Queue them before consulting either result.
+  GLuint v = StartShader(GL_VERTEX_SHADER, vsSource.c_str()), f = StartShader(GL_FRAGMENT_SHADER, fragmentSource);
+#else
+  GLuint v = CompileShader(GL_VERTEX_SHADER, vsSource.c_str(), vn), f = CompileShader(GL_FRAGMENT_SHADER, fragmentSource, pn);
+#endif
   if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return nullptr; }
   p.id = glCreateProgram();
   glAttachShader(p.id, v); glAttachShader(p.id, f);
@@ -1578,8 +1595,9 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   if (p.pc >= 0 && p.pcCount > 1) p.pcSeq = glGetUniformLocation(p.id, ("PC[" + std::to_string(p.pcCount - 1) + "]").c_str()) == p.pc + p.pcCount - 1 && glGetUniformLocation(p.id, "PC[1]") == p.pc + 1;
   if (timeShaders) {
     const double took = Ms(linkStart, Clock::now());
-    if (took >= 5) std::fprintf(stderr,"[nier-shader-time] program %016llx %016llx %.2f ms (texto %.1f mvp %.1f conversão %.1f ligação %.1f)\n",
-                                (unsigned long long)vs->key, (unsigned long long)ps->key, took, Ms(linkStart, linkText), Ms(linkText, linkCull), Ms(linkCull, linkComp), Ms(linkComp, linkDone));
+    if (took >= 5 || timeAll) std::fprintf(stderr,"[nier-shader-time] program %016llx %016llx %.2f ms (texto %.1f mvp %.1f conversão %.1f ligação %.1f cpu %.3f)\n",
+                                          (unsigned long long)vs->key, (unsigned long long)ps->key, took, Ms(linkStart, linkText), Ms(linkText, linkCull), Ms(linkCull, linkComp), Ms(linkComp, linkDone),
+                                          timeAll ? (ThreadCpuNs() - linkCpu) / 1e6 : -1.0);
   }
   return &p;
 }
@@ -4332,6 +4350,9 @@ uint32_t ReplayFrameCore(Frame& work) {
 }
 // Inicialização GL da thread de render (também usada pelo nier_replay_bench).
 void RenderInitGl() {
+#ifdef NIER_RENDER_VULKAN
+  if (xenos::ParallelTextureDecode()) xenos::TextureDecoders();
+#endif
   CreateBlit();
   InitStreamBuffers();
   const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -4401,7 +4422,7 @@ void RenderThread() {
     g_queueCv.notify_all();
     auto tr = Clock::now();
     const double stall = StallThreshold();
-    const double textureStart = g_textureMs, decodeStart = g_decodeMs;
+    const double textureStart = g_textureMs, decodeStart = g_decodeMs, uploadStart = g_uploadMs, signatureStart = g_sigMs;
 #ifdef NIER_RENDER_VULKAN
     const double pipelineStart = stall > 0 ? nxgl::PipelineCreateMs() : 0;
     const uint64_t submitsStart = stall > 0 ? nxgl::QueueSubmits() : 0;
@@ -4448,12 +4469,13 @@ void RenderThread() {
       pipelineMs = nxgl::PipelineCreateMs() - pipelineStart;
       submits = nxgl::QueueSubmits() - submitsStart;
 #endif
-      std::fprintf(stderr, "[nier-stall] frame=%llu t=%.6f interval=%.2f idle=%.2f game=%.2f queue_wait=%.2f queued=%.2f replay=%.2f program=%.2f pipeline=%.2f texture=%.2f decode=%.2f present=%.2f submits=%llu\n",
+      std::fprintf(stderr, "[nier-stall] frame=%llu t=%.6f interval=%.2f idle=%.2f game=%.2f queue_wait=%.2f queued=%.2f replay=%.2f program=%.2f pipeline=%.2f texture=%.2f decode=%.2f upload=%.2f hash=%.2f present=%.2f submits=%llu\n",
                    static_cast<unsigned long long>(g_frames.load() + 1),
                    std::chrono::duration<double>(now.time_since_epoch()).count(), Ms(last, now),
                    Ms(last, tr), work.producerMs, work.queueWaitMs, Ms(work.queuedAt, tr),
                    Ms(tr, tp), g_programMs, pipelineMs, g_textureMs - textureStart,
-                   g_decodeMs - decodeStart, Ms(tp, now), static_cast<unsigned long long>(submits));
+                   g_decodeMs - decodeStart, g_uploadMs - uploadStart, g_sigMs - signatureStart,
+                   Ms(tp, now), static_cast<unsigned long long>(submits));
     }
     last = now;
     uint64_t n = ++g_frames;
@@ -4524,9 +4546,10 @@ void RenderThread() {
           static uint64_t lastHits = 0, lastMisses = 0, lastConv = 0;
           uint64_t h = g_bufferSnapshots.hits.load(), m = g_bufferSnapshots.misses.load(), cv = g_bufferSnapshots.converted.load();
           double upd = up ? double(up) : 1.0;
-          std::fprintf(stderr, "[nier-captura] ms/update: shaders %.2f estado %.2f índices %.2f vértices(SnapshotInputs) %.2f IB+trace %.2f skin(início) %.2f outros %.2f | RecordDraw parede %.2f CPU-da-thread %.2f | cache de vértices/IB por update: acertos %.0f misses %.1f (conteúdo mudou %.1f, chave nova %.1f) convertidos %.0f KB\n",
+          std::fprintf(stderr, "[nier-captura] ms/update: shaders %.2f estado %.2f índices %.2f vértices(SnapshotInputs) %.2f IB+trace %.2f skin(início) %.2f outros %.2f | RecordDraw parede %.2f CPU-da-thread %.2f | cache de vértices/IB por update: acertos %.0f misses %.1f (conteúdo mudou %.1f, chave nova %.1f), reusos por conteúdo %.1f, convertidos %.0f KB\n",
                        ph[0] / u, ph[1] / u, ph[2] / u, ph[3] / u, ph[4] / u, ph[5] / u, ph[6] / u, rec / u, g_recordCpuNs.exchange(0) / u,
-                       (h - lastHits) / upd, (m - lastMisses) / upd, g_bufferSnapshots.missChanged.exchange(0) / upd, g_bufferSnapshots.missNewKey.exchange(0) / upd, (cv - lastConv) / upd / 1024.0);
+                       (h - lastHits) / upd, (m - lastMisses) / upd, g_bufferSnapshots.missChanged.exchange(0) / upd, g_bufferSnapshots.missNewKey.exchange(0) / upd,
+                       g_bufferSnapshots.contentReuses.exchange(0) / upd, (cv - lastConv) / upd / 1024.0);
           lastHits = h; lastMisses = m; lastConv = cv; }
         std::fprintf(stderr, "[nier-frameskip] updates/s %.1f desenhados/s %.1f pulados %llu maior rajada %llu; triangulação em cache %llu acertos / %llu erros\n",
                      secs > 0 ? up / secs : 0.0, secs > 0 ? W / secs : 0.0, (unsigned long long)dr, (unsigned long long)g_fsMaxBurst.exchange(0),
@@ -4809,7 +4832,6 @@ void StartSkinJob(Cmd& c, const uint8_t* st) {
   g_skinCv.notify_one();
 }
 // Parede e CPU da própria thread: diferença grande = thread do jogo preemptada (núcleos disputados), não custo do código.
-inline uint64_t ThreadCpuNs() { timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts); return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec); }
 struct RecordTimer {
   bool enabled = CaptureProfile();
   Clock::time_point start{}, phase{};

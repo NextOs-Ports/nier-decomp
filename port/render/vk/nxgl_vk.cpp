@@ -6,9 +6,10 @@
 #include <thread>
 #include <mutex>
 #include <dirent.h>
-#include <optional>
 #include <cstddef>
 #include <string_view>
+#include <condition_variable>
+#include <optional>
 
 #include "essl_vk.h"
 #include "nxgl_display.h"
@@ -29,6 +30,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -43,10 +46,108 @@ using Clock = std::chrono::steady_clock;
 
 bool Env(const char* n) { const char* v = std::getenv(n); return v && *v && std::strcmp(v, "0") != 0; }
 
+bool ShaderWorkerOn() {
+  static const bool on = !std::getenv("NIER_SHADER_WORKER") || Env("NIER_SHADER_WORKER");
+  return on;
+}
+
+class ShaderWorker {
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  std::deque<std::function<void()>> jobs_;
+  bool stop_ = false;
+  std::array<std::thread, 2> threads_;
+
+  void Run() {
+    for (;;) {
+      std::function<void()> job;
+      {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+        if (jobs_.empty()) return;
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      job();
+    }
+  }
+
+ public:
+  ShaderWorker() {
+    if (ShaderWorkerOn()) {
+      try {
+        for (auto& thread : threads_) thread = std::thread([this] { Run(); });
+      } catch (const std::system_error&) {
+        std::fprintf(stderr, "[nxgl] shader workers limitados\n");
+      }
+    }
+  }
+
+  template<class Work>
+  auto Post(Work work) {
+    auto task = std::make_shared<std::packaged_task<decltype(work())()>>(std::move(work));
+    auto result = task->get_future();
+    if (threads_[0].joinable()) {
+      {
+        std::lock_guard lock(mutex_);
+        jobs_.emplace_back([task] { (*task)(); });
+      }
+      ready_.notify_one();
+    } else {
+      (*task)();
+    }
+    return result;
+  }
+
+  ~ShaderWorker() {
+    {
+      std::lock_guard lock(mutex_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+    for (auto& thread : threads_)
+      if (thread.joinable()) thread.join();
+  }
+};
+
+ShaderWorker& ShaderJobs() {
+  static ShaderWorker worker;
+  return worker;
+}
+
 uint64_t Fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
   for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
   return h;
+}
+
+std::unordered_map<std::string, std::string> g_shaderOverrides;
+bool g_shaderOverridesLoaded = false;
+
+std::optional<std::string> ReadShaderOverride(const std::string& path) {
+  FILE* file = std::fopen(path.c_str(), "rb");
+  if (!file) return std::nullopt;
+  std::string source;
+  char chunk[4096];
+  while (const size_t read = std::fread(chunk, 1, sizeof chunk, file)) source.append(chunk, read);
+  std::fclose(file);
+  return source;
+}
+
+void LoadShaderOverrides() {
+  const char* path = std::getenv("NXGL_SHADER_OVERRIDE");
+  if (!path || !ShaderWorkerOn()) return;
+  DIR* dir = opendir(*path ? path : "/");
+  if (!dir) return;
+  while (const dirent* entry = readdir(dir)) {
+    const std::string name = entry->d_name;
+    if (name.size() != 26 || (name.compare(16, 10, ".main.vert") && name.compare(16, 10, ".main.frag")))
+      continue;
+    if (auto source = ReadShaderOverride(std::string(path) + "/" + name))
+      g_shaderOverrides.emplace(name, std::move(*source));
+  }
+  closedir(dir);
+  g_shaderOverridesLoaded = true;
 }
 
 // ------------------------------------------------------------------------------------------------ dispositivo
@@ -197,8 +298,9 @@ struct GTex {
 struct GFbo { GLuint color = 0; GLint colorLevel = 0; GLuint depth = 0; bool depthRb = false; };
 
 struct GShader {
-  GLenum type = 0; std::string src; bool ok = false; std::string log;
-  std::optional<nier::render::vk::Converted> prepared;
+  GLenum type = 0;
+  std::string src;
+  std::shared_future<nier::render::vk::Converted> prepared;
 };
 
 struct UniformRef { uint8_t stage; uint32_t offset; uint32_t count; uint32_t comps; bool isInt; };
@@ -848,11 +950,19 @@ const glslang_resource_t* DefaultResource() {
   return &r;
 }
 
-bool g_glslangReady = false;
+std::once_flag g_glslangInit;
 std::string g_spirvCacheDir;
 // Cada arquivo SPIR-V avulso custava ~5-10 ms de espera no cartão (exFAT, pasta com centenas de entradas) no meio do
 // giro da câmera. Uma thread lê a pasta inteira para a memória na abertura (teto 24 MB); o desenho consulta o mapa.
 std::mutex g_spvMutex; std::unordered_map<uint64_t, std::vector<uint32_t>> g_spvMemory;
+size_t g_spvMemoryBytes = 0;
+constexpr size_t kSpvMemoryLimit = 24u << 20;
+void RememberSpirv(uint64_t key, const std::vector<uint32_t>& words) {
+  const size_t bytes = words.size() * sizeof(uint32_t);
+  std::lock_guard lock(g_spvMutex);
+  if (bytes <= kSpvMemoryLimit - g_spvMemoryBytes && g_spvMemory.try_emplace(key, words).second)
+    g_spvMemoryBytes += bytes;
+}
 std::string SpirvPath(uint64_t key) {
   char name[32]; std::snprintf(name,sizeof name,"/%016llx.spv",(unsigned long long)key);
   return g_spirvCacheDir + name;
@@ -882,29 +992,19 @@ void PreloadSpirv() {
         if (name.size() != 20 || name.compare(16, 4, ".spv")) continue;
         std::vector<uint32_t> code;
         if (!ReadSpirv(dir + "/" + name, code)) continue;
-        total += code.size() * 4; ++files;
-        { std::lock_guard lock(g_spvMutex); g_spvMemory.emplace(std::strtoull(name.substr(0, 16).c_str(), nullptr, 16), std::move(code)); }
-        if (total > (24u << 20)) break;
+        RememberSpirv(std::strtoull(name.c_str(), nullptr, 16), code);
+        total += code.size() * sizeof(uint32_t); ++files;
+        if (total >= kSpvMemoryLimit) break;
       }
       closedir(d);
     }
     std::fprintf(stderr, "[nxgl] shaders em memória: %zu arquivos, %zu KB\n", files, total >> 10);
   }).detach();
 }
-bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log,
-                  StageCode* identity=nullptr) {
-  uint64_t key = Fnv(src.data(), src.size(), fragment ? 7 : 3);
-  auto identify = [&] {
-    if (identity && g_collectRecipes)
-      *identity = {key,Fnv(out.data(),out.size()*sizeof(uint32_t))};
-  };
-  std::string cachePath;
-  if (!g_spirvCacheDir.empty()) {
-    cachePath=SpirvPath(key);
-    { std::lock_guard lock(g_spvMutex); if (auto it = g_spvMemory.find(key); it != g_spvMemory.end()) out = it->second; }
-    if (!out.empty() || ReadSpirv(cachePath,out)) { identify(); return true; }
-  }
-  if (!g_glslangReady) { glslang_initialize_process(); g_glslangReady = true; }
+bool CompileSpirvStage(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log,
+                       const std::string& cachePath) {
+  if (!cachePath.empty() && ReadSpirv(cachePath, out)) return true;
+  std::call_once(g_glslangInit, [] { glslang_initialize_process(); });
   glslang_input_t in{};
   in.language = GLSLANG_SOURCE_GLSL;
   in.stage = fragment ? GLSLANG_STAGE_FRAGMENT : GLSLANG_STAGE_VERTEX;
@@ -926,11 +1026,64 @@ bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& 
   glslang_program_SPIRV_get(pr, out.data());
   glslang_program_delete(pr); glslang_shader_delete(sh);
   if (!cachePath.empty()) {
-    std::string tmp = cachePath + ".tmp";
-    if (FILE* f = std::fopen(tmp.c_str(), "wb")) { std::fwrite(out.data(), 4, out.size(), f); std::fclose(f); std::rename(tmp.c_str(), cachePath.c_str()); }
+    std::string tmp = cachePath + ".XXXXXX";
+    const int fd = mkstemp(tmp.data());
+    if (fd >= 0) {
+      if (FILE* file = fdopen(fd, "wb")) {
+        const bool written = std::fwrite(out.data(), 4, out.size(), file) == out.size();
+        const bool closed = std::fclose(file) == 0;
+        if (!written || !closed || std::rename(tmp.c_str(), cachePath.c_str()) != 0) std::remove(tmp.c_str());
+      } else {
+        close(fd);
+        std::remove(tmp.c_str());
+      }
+    }
   }
-  identify();
   return true;
+}
+
+struct SpirvJob {
+  struct Result { std::vector<uint32_t> code; std::string log; bool ok = false; };
+  uint64_t key = 0;
+  Result result;
+  std::future<Result> pending;
+
+  bool Finish(std::vector<uint32_t>& out, std::string& log, StageCode* identity) {
+    if (pending.valid()) result = pending.get();
+    out = std::move(result.code);
+    log = std::move(result.log);
+    if (result.ok && identity && g_collectRecipes)
+      *identity = {key, Fnv(out.data(), out.size() * sizeof(uint32_t))};
+    return result.ok;
+  }
+};
+
+SpirvJob PrepareSpirv(const std::string& src, bool fragment) {
+  SpirvJob job;
+  job.key = Fnv(src.data(), src.size(), fragment ? 7 : 3);
+  const std::string path = g_spirvCacheDir.empty() ? std::string{} : SpirvPath(job.key);
+  if (!path.empty()) {
+    std::lock_guard lock(g_spvMutex);
+    if (auto found = g_spvMemory.find(job.key); found != g_spvMemory.end()) {
+      job.result.code = found->second;
+      job.result.ok = true;
+      return job;
+    }
+  }
+  auto compile = [src, fragment, path, key = job.key] {
+    SpirvJob::Result result;
+    result.ok = CompileSpirvStage(src, fragment, result.code, result.log, path);
+    if (result.ok && !path.empty() && ShaderWorkerOn()) RememberSpirv(key, result.code);
+    return result;
+  };
+  if (ShaderWorkerOn()) job.pending = ShaderJobs().Post(std::move(compile));
+  else job.result = compile();
+  return job;
+}
+
+bool CompileSpirv(const std::string& src, bool fragment, std::vector<uint32_t>& out, std::string& log,
+                  StageCode* identity = nullptr) {
+  return PrepareSpirv(src, fragment).Finish(out, log, identity);
 }
 
 // Recipe files are private to the backend ABI and to the exact Vulkan driver.
@@ -1794,6 +1947,7 @@ void InitDevice() {
     const float v[4] = {0, 0, 0, 1}; std::memcpy(inf.pMappedData, v, 16);
   }
   if (const char* c = std::getenv("NXGL_SPIRV_CACHE")) { g_spirvCacheDir = c; PreloadSpirv(); }
+  LoadShaderOverrides();
   bool mali = V.name.find("Mali") != std::string::npos;
   g_strRenderer = "nxgl Vulkan: " + V.name + (mali ? "" : "");
   g_strVersion = "OpenGL ES 2.0 nxgl-vk";
@@ -2148,19 +2302,21 @@ void nxglColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { S.color
 void nxglCompileShader(GLuint shader) {
   auto& s = g_shaders[shader];
   // O mesmo VS/PS aparece em vários pares: a conversão (4 ms no A35) fica guardada pela fonte.
-  static std::unordered_map<std::string, nier::render::vk::Converted> memo;
+  static std::unordered_map<std::string, std::shared_future<nier::render::vk::Converted>> memo;
   static size_t memoBytes = 0;
   const bool vertex = s.type == GL_VERTEX_SHADER;
   std::string key = (vertex ? "v" : "f") + s.src;
   auto found = memo.find(key);
   if (found == memo.end()) {
-    auto fresh = nier::render::vk::ConvertEssl(s.src, vertex ? nier::render::vk::Stage::Vertex : nier::render::vk::Stage::Fragment);
     if (memoBytes > (12u << 20)) { memo.clear(); memoBytes = 0; }
-    memoBytes += key.size() + fresh.source.size();
-    found = memo.emplace(std::move(key), std::move(fresh)).first;
+    memoBytes += 2 * key.size();
+    auto convert = [source = s.src, vertex] {
+      using namespace nier::render::vk;
+      return ConvertEssl(source, vertex ? Stage::Vertex : Stage::Fragment);
+    };
+    found = memo.emplace(std::move(key), ShaderJobs().Post(std::move(convert)).share()).first;
   }
-  auto c = found->second;
-  s.ok = c.ok; s.log = c.error; s.prepared = std::move(c);  // a compilação de verdade (SPIR-V) é no link, já com as posições de atributo
+  s.prepared = found->second;
 }
 
 void nxglCopyTexSubImage2D(GLenum, GLint level, GLint xoff, GLint yoff, GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -2305,9 +2461,15 @@ void nxglGetProgramiv(GLuint program, GLenum pname, GLint* params) {
   else *params = 0;
 }
 void nxglGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei* length, GLchar* log) {
-  auto& s = g_shaders[shader]; if (bufSize > 0) std::snprintf(log, size_t(bufSize), "%s", s.log.c_str()); if (length) *length = GLsizei(s.log.size());
+  const auto& s = g_shaders[shader];
+  const std::string_view error = s.prepared.valid() ? s.prepared.get().error : std::string_view{};
+  if (bufSize > 0) std::snprintf(log, size_t(bufSize), "%.*s", int(error.size()), error.empty() ? "" : error.data());
+  if (length) *length = GLsizei(error.size());
 }
-void nxglGetShaderiv(GLuint shader, GLenum pname, GLint* params) { *params = pname == GL_COMPILE_STATUS ? g_shaders[shader].ok : 0; }
+void nxglGetShaderiv(GLuint shader, GLenum pname, GLint* params) {
+  const auto& s = g_shaders[shader];
+  *params = pname == GL_COMPILE_STATUS && s.prepared.valid() && s.prepared.get().ok;
+}
 const GLubyte* nxglGetString(GLenum name) {
   if (!V.ready) InitDevice();
   const std::string& s = name == GL_RENDERER ? g_strRenderer : name == GL_EXTENSIONS ? g_strExtensions : name == GL_VERSION ? g_strVersion : g_strVersion;
@@ -2330,13 +2492,10 @@ void nxglLinkProgram(GLuint program) {
   auto vsIt = g_shaders.find(p.vs), fsIt = g_shaders.find(p.fs);
   if (vsIt == g_shaders.end() || fsIt == g_shaders.end()) { p.log = "sem VS/PS"; return; }
   using nier::render::vk::ConvertEssl; using nier::render::vk::Stage;
-  auto prepared = [](GShader& shader, Stage stage) {
-    // CompileShader has already converted this source. Consume its temporary
-    // on the first link; later links may have different attribute bindings.
-    if (!shader.prepared) return ConvertEssl(shader.src,stage);
-    auto converted = std::move(*shader.prepared);
-    shader.prepared.reset();
-    return converted;
+  auto prepared = [](const GShader& shader, Stage stage) {
+    // Attribute locations can differ between programs, so each link gets its own copy.
+    if (shader.prepared.valid()) return shader.prepared.get();
+    return ShaderJobs().Post([&] { return ConvertEssl(shader.src, stage); }).get();
   };
   auto cv = prepared(vsIt->second, Stage::Vertex), cf = prepared(fsIt->second, Stage::Fragment);
   if (!cv.ok || !cf.ok) { p.log = cv.error + cf.error; return; }
@@ -2357,61 +2516,31 @@ void nxglLinkProgram(GLuint program) {
     for (int st = 0; st < 2; ++st) {
       auto& c = st ? cf : cv;
       const std::string& raw = st ? fsIt->second.src : vsIt->second.src;
-      char n[300]; std::snprintf(n, sizeof n, "%s/%016llx.main.%s", od, (unsigned long long)Fnv(raw.data(), raw.size()), st ? "frag" : "vert");
-      if (FILE* f = std::fopen(n, "rb")) {
-        std::string t; char buf[4096]; size_t r; while ((r = std::fread(buf, 1, sizeof buf, f)) > 0) t.append(buf, r); std::fclose(f);
+      char name[32]; std::snprintf(name, sizeof name, "%016llx.main.%s", (unsigned long long)Fnv(raw.data(), raw.size()), st ? "frag" : "vert");
+      std::optional<std::string> direct;
+      const std::string* replacement = nullptr;
+      if (g_shaderOverridesLoaded) {
+        if (auto found = g_shaderOverrides.find(name); found != g_shaderOverrides.end()) replacement = &found->second;
+      } else {
+        direct = ReadShaderOverride(std::string(od) + "/" + name);
+        if (direct) replacement = &*direct;
+      }
+      if (replacement) {
         size_t m = c.source.find("void main()");
         if (m != std::string::npos) {
-          c.source = c.source.substr(0, m) + t;
-          std::fprintf(stderr, "[nxgl] shader substituído: %s\n", n);
+          c.source.replace(m, std::string::npos, *replacement);
+          std::fprintf(stderr, "[nxgl] shader substituído: %s/%s\n", od, name);
         }
       }
     }
   }
+  auto vertexSpirv = PrepareSpirv(cv.source, false);
+  auto fragmentSpirv = PrepareSpirv(cf.source, true);
   if (const char* dd = std::getenv("NXGL_DUMP_DIR")) {  // fontes convertidas, por programa (diagnóstico)
     char n[96];
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.vert", dd, program, (unsigned long long)Fnv(cv.source.data(), cv.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cv.source.c_str(), f); std::fclose(f); }
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.frag", dd, program, (unsigned long long)Fnv(cf.source.data(), cf.source.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(cf.source.c_str(), f); std::fclose(f); }
     std::snprintf(n, sizeof n, "%s/p%u_%016llx.raw.frag", dd, program, (unsigned long long)Fnv(fsIt->second.src.data(), fsIt->second.src.size())); if (FILE* f = std::fopen(n, "w")) { std::fputs(fsIt->second.src.c_str(), f); std::fclose(f); }
-  }
-  std::vector<uint32_t> sv, sf; std::string log;
-  if (!CompileSpirv(cv.source, false, sv, log, &p.code[0])) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
-  if (!CompileSpirv(cf.source, true, sf, log, &p.code[1])) { p.log = "PS: " + log; std::fprintf(stderr, "[nxgl] PS não compilou: %s\n%s\n", log.c_str(), cf.source.c_str()); return; }
-  for (int s = 0; s < 2; ++s) {
-    auto& code = s ? sf : sv;
-    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    ci.codeSize = code.size() * 4; ci.pCode = code.data();
-    VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.mods[s]));
-  }
-  // variantes do pré-passe por desenho (ver Draw): só PS grande com discard no corpo. NXGL_PREPASS_MIN=<linhas>
-  // (padrão 300; 0 desliga).
-  p.modPre = p.modNoKill = VK_NULL_HANDLE; p.alphaBlock = false;
-  {
-    static const int preMin = std::getenv("NXGL_PREPASS_MIN") ? std::atoi(std::getenv("NXGL_PREPASS_MIN")) : 300;
-    const std::string& src = cf.source;
-    const size_t m = src.find("void main()");
-    size_t lim = src.find("if (!pass) discard;");
-    p.alphaBlock = lim != std::string::npos;
-    if (lim == std::string::npos) lim = src.size();
-    const size_t last = lim ? src.rfind("discard;", lim - 1) : std::string::npos;
-    if (preMin > 0 && m != std::string::npos && last != std::string::npos && last > m &&
-        std::count(src.begin(), src.end(), '\n') >= preMin) {
-      const size_t eol = src.find('\n', last);
-      std::string pre = src.substr(0, eol + 1);
-      { const double hdr = double(std::count(src.begin(), src.begin() + m, '\n')), full = double(std::count(src.begin(), src.end(), '\n')) - hdr, part = double(std::count(src.begin(), src.begin() + eol, '\n')) - hdr;
-        p.preRatio = float(std::clamp(part / std::max(full, 1.0), 0.02, 1.0)); }
-      int depthBr = 0; for (size_t i = m; i < eol; ++i) depthBr += src[i] == '{' ? 1 : src[i] == '}' ? -1 : 0;
-      for (int i = 0; i < depthBr; ++i) pre += "}\n";
-      std::string nk = src;
-      for (size_t at = m; (at = nk.find("discard;", at)) != std::string::npos && at < lim; ++at) nk.replace(at, 8, ";       ");
-      std::vector<uint32_t> s1, s2; std::string l2;
-      if (CompileSpirv(pre, true, s1, l2, &p.code[2]) && CompileSpirv(nk, true, s2, l2, &p.code[3])) {
-        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        ci.codeSize = s1.size() * 4; ci.pCode = s1.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modPre));
-        ci.codeSize = s2.size() * 4; ci.pCode = s2.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modNoKill));
-        if (const char* dd = std::getenv("NXGL_DUMP_DIR")) { char n[96]; std::snprintf(n, sizeof n, "%s/p%u_pre.txt", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(pre.c_str(), f); std::fclose(f); } }
-      } else std::fprintf(stderr, "[nxgl] pré-passe: variante não compilou (programa %u): %s\n", program, l2.c_str());
-    }
   }
   // uniformes: VS (estágio 0) e PS (1); mesmo nome nos dois = uma posição, duas escritas
   p.ubo[0].assign(cv.uniformBytes, 0); p.ubo[1].assign(cf.uniformBytes, 0);
@@ -2442,6 +2571,47 @@ void nxglLinkProgram(GLuint program) {
     }
   };
   addSamplers(cv, true); addSamplers(cf, false);
+  std::vector<uint32_t> sv, sf; std::string log;
+  if (!vertexSpirv.Finish(sv, log, &p.code[0])) { p.log = "VS: " + log; std::fprintf(stderr, "[nxgl] VS não compilou: %s\n%s\n", log.c_str(), cv.source.c_str()); return; }
+  if (!fragmentSpirv.Finish(sf, log, &p.code[1])) { p.log = "PS: " + log; std::fprintf(stderr, "[nxgl] PS não compilou: %s\n%s\n", log.c_str(), cf.source.c_str()); return; }
+  for (int s = 0; s < 2; ++s) {
+    auto& code = s ? sf : sv;
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = code.size() * 4; ci.pCode = code.data();
+    VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.mods[s]));
+  }
+  // variantes do pré-passe por desenho (ver Draw): só PS grande com discard no corpo. NXGL_PREPASS_MIN=<linhas>
+  // (padrão 300; 0 desliga).
+  p.modPre = p.modNoKill = VK_NULL_HANDLE; p.alphaBlock = false;
+  {
+    static const int preMin = std::getenv("NXGL_PREPASS_MIN") ? std::atoi(std::getenv("NXGL_PREPASS_MIN")) : 300;
+    const std::string& src = cf.source;
+    const size_t m = src.find("void main()");
+    size_t lim = src.find("if (!pass) discard;");
+    p.alphaBlock = lim != std::string::npos;
+    if (lim == std::string::npos) lim = src.size();
+    const size_t last = lim ? src.rfind("discard;", lim - 1) : std::string::npos;
+    if (preMin > 0 && m != std::string::npos && last != std::string::npos && last > m &&
+        std::count(src.begin(), src.end(), '\n') >= preMin) {
+      const size_t eol = src.find('\n', last);
+      std::string pre = src.substr(0, eol + 1);
+      { const double hdr = double(std::count(src.begin(), src.begin() + m, '\n')), full = double(std::count(src.begin(), src.end(), '\n')) - hdr, part = double(std::count(src.begin(), src.begin() + eol, '\n')) - hdr;
+        p.preRatio = float(std::clamp(part / std::max(full, 1.0), 0.02, 1.0)); }
+      int depthBr = 0; for (size_t i = m; i < eol; ++i) depthBr += src[i] == '{' ? 1 : src[i] == '}' ? -1 : 0;
+      for (int i = 0; i < depthBr; ++i) pre += "}\n";
+      std::string nk = src;
+      for (size_t at = m; (at = nk.find("discard;", at)) != std::string::npos && at < lim; ++at) nk.replace(at, 8, ";       ");
+      std::vector<uint32_t> s1, s2; std::string l2;
+      auto preSpirv = PrepareSpirv(pre, true);
+      auto noKillSpirv = PrepareSpirv(nk, true);
+      if (preSpirv.Finish(s1, l2, &p.code[2]) && noKillSpirv.Finish(s2, l2, &p.code[3])) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = s1.size() * 4; ci.pCode = s1.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modPre));
+        ci.codeSize = s2.size() * 4; ci.pCode = s2.data(); VKCHECK(vkCreateShaderModule(V.dev, &ci, nullptr, &p.modNoKill));
+        if (const char* dd = std::getenv("NXGL_DUMP_DIR")) { char n[96]; std::snprintf(n, sizeof n, "%s/p%u_pre.txt", dd, program); if (FILE* f = std::fopen(n, "w")) { std::fputs(pre.c_str(), f); std::fclose(f); } }
+      } else std::fprintf(stderr, "[nxgl] pré-passe: variante não compilou (programa %u): %s\n", program, l2.c_str());
+    }
+  }
   p.samplerMask = mask;
   p.texLayout = mask ? TexLayout(mask) : VK_NULL_HANDLE;
   VkDescriptorSetLayout sets[2] = {g_uboLayout, p.texLayout ? p.texLayout : TexLayout(0)};
@@ -2490,7 +2660,7 @@ void nxglRenderbufferStorage(GLenum, GLenum, GLsizei w, GLsizei h) {
 }
 void nxglScissor(GLint x, GLint y, GLsizei w, GLsizei h) { S.sc[0] = x; S.sc[1] = y; S.sc[2] = w; S.sc[3] = h; }
 void nxglShaderSource(GLuint shader, GLsizei count, const GLchar* const* str, const GLint* len) {
-  g_shaders[shader].prepared.reset();
+  g_shaders[shader].prepared = {};
   auto& s = g_shaders[shader]; s.src.clear();
   for (GLsizei i = 0; i < count; ++i) s.src += len && len[i] >= 0 ? std::string(str[i], size_t(len[i])) : std::string(str[i]);
 }

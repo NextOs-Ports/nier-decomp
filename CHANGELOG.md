@@ -4,6 +4,8 @@
 
 - O renderizador grava texturas comprimidas em blocos e lê as matrizes de posição diretamente dos shaders gerados. O replay da textura no PC manteve a mesma imagem. [Medições](evidence/giro-pixel-1h-20261129.md)
 
+- Texturas grandes são decodificadas em três faixas no mesmo quadro. O Vulkan prepara os estágios dos programas em auxiliares e o cache de vértices reutiliza dados idênticos quando os endereços mudam. [Medições](evidence/giro-pixel-1h-20261129.md)
+
 - O personagem deixou de andar aos trancos no Aquário: o passo de tempo do jogo agora é suavizado, sem sair do tempo real, e a sombra dinâmica voltou a todo quadro. O volume dobrou, com limitador no lugar do corte, e as prioridades das threads pararam de trocar de lugar. O FPS da vila ficou igual. [Medições](evidence/movimento-som-20261129.md)
 
 - A vila no Aquário subiu de 17,6 para cerca de 25 FPS na caminhada pelo menu, na mesma resolução. Os registradores do Xbox passaram a variáveis locais, a build usa PGO e o renderizador solda vértices repetidos, alterna a sombra dinâmica e lê os shaders na abertura. O giro de câmera ainda fica perto de 20 FPS. [Medições](evidence/fps-registradores-20261129.md)

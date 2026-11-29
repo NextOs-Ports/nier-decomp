@@ -107,6 +107,7 @@ struct Bounds {
 struct Payload {
   uint64_t serial = 0, sample = 0;
   mutable std::atomic<bool> cacheable{false}; // promotion metadata; bytes stay immutable
+  mutable unsigned residentKeys = 0; // recording thread only; shared aliases use one byte budget
   VertexInput input{}; // tightly packed source descriptor for reference checks
   uint32_t endian = 0, count = 0;
   Layout layout;
@@ -202,6 +203,8 @@ class Cache {
   // Unordered-map nodes remain stable across rehash. The recording thread
   // invalidates a hint before erasing its node, including budget eviction.
   std::array<Entries::value_type*, 2048> recent_{};
+  struct ContentHint { Key key{}; std::weak_ptr<const Payload> data; };
+  std::array<ContentHint, 2048> content_{};
   static size_t RecentSlot(const Key& key) {
     uint64_t h = KeyHash{}(key);
     return ((h ^ (h >> 32)) * 0x9e3779b97f4a7c15ull) >> 53;
@@ -209,6 +212,20 @@ class Cache {
   std::list<Key> age_;
   size_t bytes_ = 0, limit_;
   uint64_t serial_ = 0;
+
+  void ReleaseBytes(const Payload& data) {
+    if (--data.residentKeys == 0) bytes_ -= data.raw.size() + data.bytes.size();
+  }
+
+  static bool SameVertexBytes(const Key& key, const uint8_t* source, const Payload& data) {
+    if (key.stride == key.element) return std::memcmp(source, data.raw.data(), data.raw.size()) == 0;
+    const uint8_t* stored = data.raw.data();
+    for (uint32_t i = 0; i < key.count; ++i)
+      if (std::memcmp(source + size_t(i) * key.stride, stored + size_t(i) * key.element, key.element) != 0)
+        return false;
+    return true;
+  }
+
  public:
   // NIER_CAPTURE_LEAN=1: a lista LRU só anda a cada 16 quadros por buffer (o splice toca 4 linhas de cache por acerto,
   // ~1.400 por quadro) e os nós do desenho são pedidos à memória antes do uso. A ordem de despejo continua LRU com folga
@@ -225,11 +242,19 @@ class Cache {
     if (const auto* n = recent_[RecentSlot(key)]) { const auto* b = reinterpret_cast<const char*>(n); __builtin_prefetch(b); __builtin_prefetch(b + 64); __builtin_prefetch(b + 128); }
     __builtin_prefetch(source);
   }
-  std::atomic<uint64_t> hits{0}, misses{0}, converted{0}, missChanged{0}, missNewKey{0};
+  std::atomic<uint64_t> hits{0}, misses{0}, converted{0}, missChanged{0}, missNewKey{0}, contentReuses{0};
   explicit Cache(size_t limit = 64u << 20) : limit_(limit) {}
   size_t resident_bytes() const { return bytes_; } // recording thread only
-  void Clear() { recent_.fill(nullptr); entries_.clear(); age_.clear(); bytes_ = 0; }
-  template<class Build> Ref Get(const Key& key, const uint8_t* source, uint64_t frame, Build build, uint64_t revision = 0) {
+  void Clear() {
+    recent_.fill(nullptr);
+    content_ = {};
+    for (const auto& [key, entry] : entries_) entry.data->residentKeys = 0;
+    entries_.clear();
+    age_.clear();
+    bytes_ = 0;
+  }
+  template<class Build> Ref Get(const Key& key, const uint8_t* source, uint64_t frame, Build build,
+                                uint64_t revision = 0, bool reuseContent = false) {
     auto& hint = recent_[RecentSlot(key)];
     // Buffer sem mudança há 60 quadros: basta um quarto das amostras por quadro, uma vez por quadro (sombra e cena
     // usam os mesmos vértices). As 16 posições continuam cobertas a cada 4 quadros.
@@ -265,31 +290,47 @@ class Cache {
         hits.fetch_add(1, std::memory_order_relaxed);
         return old;
       }
-      bytes_ -= old->raw.size() + old->bytes.size();
+      ReleaseBytes(*old);
       age_.erase(entry.age);
       hint = nullptr;
       entries_.erase(key);
       ++missChanged;
     } else ++missNewKey;
-    auto data = std::make_shared<Payload>();
-    data->serial = ++serial_; data->sample = sample;
-    data->raw.resize(size_t(key.count) * key.element);
-    if (key.stride == key.element) std::memcpy(data->raw.data(), source, data->raw.size());
-    else switch (key.element) {
-      case 4: CopyStrided<4>(data->raw.data(), source, key.count, key.stride); break;
-      case 8: CopyStrided<8>(data->raw.data(), source, key.count, key.stride); break;
-      case 12: CopyStrided<12>(data->raw.data(), source, key.count, key.stride); break;
-      case 16: CopyStrided<16>(data->raw.data(), source, key.count, key.stride); break;
-      default:
-        for (uint32_t i = 0; i < key.count; ++i)
-          std::memcpy(data->raw.data() + size_t(i) * key.element, source + size_t(i) * key.stride, key.element);
+    const Key contentKey{sample, key.descriptor, 0, key.count, key.element};
+    auto* content = reuseContent ? &content_[RecentSlot(contentKey)] : nullptr;
+    Ref data;
+    if (content && content->key == contentKey) {
+      auto candidate = content->data.lock();
+      if (candidate && SameVertexBytes(key, source, *candidate)) {
+        data = std::move(candidate);
+        data->cacheable.store(true, std::memory_order_relaxed);
+        contentReuses.fetch_add(1, std::memory_order_relaxed);
+      }
     }
-    if (!build(*data)) return {};
-    ++misses; converted += data->bytes.size();
+    if (!data) {
+      auto fresh = std::make_shared<Payload>();
+      fresh->serial = ++serial_; fresh->sample = sample;
+      fresh->raw.resize(size_t(key.count) * key.element);
+      if (key.stride == key.element) std::memcpy(fresh->raw.data(), source, fresh->raw.size());
+      else switch (key.element) {
+        case 4: CopyStrided<4>(fresh->raw.data(), source, key.count, key.stride); break;
+        case 8: CopyStrided<8>(fresh->raw.data(), source, key.count, key.stride); break;
+        case 12: CopyStrided<12>(fresh->raw.data(), source, key.count, key.stride); break;
+        case 16: CopyStrided<16>(fresh->raw.data(), source, key.count, key.stride); break;
+        default:
+          for (uint32_t i = 0; i < key.count; ++i)
+            std::memcpy(fresh->raw.data() + size_t(i) * key.element, source + size_t(i) * key.stride, key.element);
+      }
+      if (!build(*fresh)) return {};
+      converted += fresh->bytes.size();
+      data = std::move(fresh);
+      if (content) *content = {contentKey, data};
+    }
+    ++misses;
     size_t cost = data->raw.size() + data->bytes.size();
-    while (!age_.empty() && (bytes_ + cost > limit_ || entries_.size() >= 4096)) {
+    while (!age_.empty() && (bytes_ + (data->residentKeys ? 0 : cost) > limit_ || entries_.size() >= 4096)) {
       auto victim = entries_.find(age_.front());
-      bytes_ -= victim->second.data->raw.size() + victim->second.data->bytes.size();
+      ReleaseBytes(*victim->second.data);
       auto& victimHint = recent_[RecentSlot(victim->first)];
       if (victimHint == &*victim) victimHint = nullptr;
       entries_.erase(victim); age_.pop_front();
@@ -297,7 +338,7 @@ class Cache {
     if (cost <= limit_) {
       age_.push_back(key);
       hint = &*entries_.emplace(key, Entry{data, std::prev(age_.end()), frame, 1, 0, frame}).first;
-      bytes_ += cost;
+      if (data->residentKeys++ == 0) bytes_ += cost;
     }
     return data; // outstanding frames keep evicted snapshots alive
   }
@@ -307,6 +348,10 @@ class Cache {
     return {uintptr_t(base + size_t(in.offset) * 4), descriptor, in.stride * 4, count, ElementBytes(in.format)};
   }
   Ref Vertex(const VertexInput& in, const uint8_t* base, uint32_t endian, uint32_t count, bool half, uint64_t frame = 0) {
+    static const bool reuseContent = [] {
+      const char* value = std::getenv("NIER_VERTEX_CONTENT_CACHE");
+      return !value || std::strcmp(value, "0") != 0;
+    }();
     const Key key = VertexKey(in, base, endian, count, half);
     const uint32_t element = key.element;
     const uint8_t* source = base + size_t(in.offset) * 4;
@@ -324,7 +369,7 @@ class Cache {
         return true;
       }
       return ConvertInput(p.input, p.raw.data(), endian, 0, count, reinterpret_cast<float*>(p.bytes.data()));
-    });
+    }, 0, reuseContent);
   }
   Ref Indices(uint64_t address, const uint16_t* src, uint32_t count, uint64_t frame = 0, uint64_t revision = 0) {
     // A nonzero revision belongs to a byte-for-byte validated triangulation.
