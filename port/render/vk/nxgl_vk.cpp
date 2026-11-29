@@ -67,6 +67,8 @@ struct Device {
 } V;
 
 nxgl::Stats g_stats;
+double g_pipelineCreateMs = 0;
+uint64_t g_queueSubmits = 0;
 bool g_pipeStatsOn = false;  // NXGL_PIPESTATS=1 (PC): invocações de PS por desenho, somadas por programa
 struct ProgStat { double frag = 0, vert = 0, draws = 0; };
 std::map<uint32_t, ProgStat> g_progStats; uint64_t g_progStatFrames = 0;
@@ -705,11 +707,13 @@ VkPipeline CreatePipeline(const GProg& p, const PipeKey& key) {
   ci.renderPass = GetRenderPass(key.color, key.depth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
   VkPipeline pipe = VK_NULL_HANDLE;
   static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
-  const auto start = timeShaders ? Clock::now() : Clock::time_point{};
+  static const bool timeStalls = Env("NIER_STALL_MS");
+  const auto start = (timeShaders || timeStalls) ? Clock::now() : Clock::time_point{};
   VKCHECK(vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, nullptr, &pipe));
-  if (timeShaders) {
+  if (timeShaders || timeStalls) {
     const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-    if (ms>=10) std::fprintf(stderr,"[nier-shader-time] pipeline %u %.2f ms\n",key.prog,ms);
+    g_pipelineCreateMs += ms;
+    if (timeShaders && ms>=10) std::fprintf(stderr,"[nier-shader-time] pipeline %u %.2f ms\n",key.prog,ms);
   }
   return pipe;
 }
@@ -1042,6 +1046,7 @@ void Submit(bool wait) {
   si.pCommandBuffers = g_preUsed ? cbs : &s.main;
   VKCHECK(vkResetFences(V.dev, 1, &s.fence));
   VKCHECK(vkQueueSubmit(V.queue, 1, &si, s.fence));
+  ++g_queueSubmits;
   ++g_stats.submits;
   s.pending = true;
   g_recording = false;
@@ -1263,7 +1268,10 @@ void EndFrame() {
     }
   }
   Submit(false);
-  if (scan) nxgl::display::Present(scanIndex);
+  if (scan) {
+    nxgl::display::Present(scanIndex);
+    ++g_queueSubmits;
+  }
   g_cur = (g_cur + 1) % kSlots;
   ++g_frameSerial;
   ResetSlot(Cur());
@@ -1936,6 +1944,8 @@ bool Build(GLuint srcId, GTex& src, GLuint dstId, GTex& dst, uint32_t mask) {
 }  // namespace gamma
 
 namespace nxgl {
+double PipelineCreateMs() { return g_pipelineCreateMs; }
+uint64_t QueueSubmits() { return g_queueSubmits; }
 void SetCoverageTag(int tag) { g_covTag = int16_t(tag >= 0 && tag < 16 ? tag : -1); }
 void SetOcclusionId(int id) { g_covTag = int16_t(id >= 0 && id < 30000 ? kOccBase + id : -1); }
 void TakeOcclusion(std::vector<std::pair<int, bool>>& out) { out.clear(); out.swap(g_occResults); }

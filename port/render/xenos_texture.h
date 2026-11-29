@@ -7,8 +7,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace nier::xenos {
 
@@ -93,15 +97,42 @@ inline void DecodeBc4(const uint8_t* b, uint8_t out[16]) {
   for (int i = 0; i < 16; ++i) out[i] = a[(bits >> (3 * i)) & 7];
 }
 // CTX1 (bloco de 8 bytes): dois pontos (x0,y0) (x1,y1) de 8 bits e 2 bits de índice por texel.
-inline void DecodeCtx1(const uint8_t* b, uint8_t out[16][4]) {
+inline void ExpandColorIndices(const uint8_t* b, const uint8_t pal[4][4],
+                               uint8_t out[16][4], bool fast) {
+  uint32_t bits = uint32_t(b[0]) | uint32_t(b[1]) << 8 |
+                  uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  if (fast) {
+    const uint8x16_t colors = vld1q_u8(&pal[0][0]);
+    const uint32x4_t rows = vdupq_n_u32(bits);
+    const int32x4_t rowShift = {0, -8, -16, -24};
+    const int8x16_t colShift = {0,-2,-4,-6, 0,-2,-4,-6, 0,-2,-4,-6, 0,-2,-4,-6};
+    const uint8x16_t rowBits = vqtbl1q_u8(vreinterpretq_u8_u32(vshlq_u32(rows, rowShift)),
+                                         uint8x16_t{0,0,0,0, 4,4,4,4, 8,8,8,8, 12,12,12,12});
+    const uint8x16_t indices = vandq_u8(vshlq_u8(rowBits, colShift), vdupq_n_u8(3));
+    const uint8x16_t offsets = {0,1,2,3, 0,1,2,3, 0,1,2,3, 0,1,2,3};
+    const auto expand = [&](uint8x16_t row) {
+      return vqtbl1q_u8(colors, vaddq_u8(vshlq_n_u8(row, 2), offsets));
+    };
+    const uint8x16_t pixels = {0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3};
+    vst1q_u8(out[0], expand(vqtbl1q_u8(indices, pixels)));
+    vst1q_u8(out[4], expand(vqtbl1q_u8(indices, vaddq_u8(pixels, vdupq_n_u8(4)))));
+    vst1q_u8(out[8], expand(vqtbl1q_u8(indices, vaddq_u8(pixels, vdupq_n_u8(8)))));
+    vst1q_u8(out[12], expand(vqtbl1q_u8(indices, vaddq_u8(pixels, vdupq_n_u8(12)))));
+    return;
+  }
+#endif
+  (void)fast;
+  for (int i = 0; i < 16; ++i) std::memcpy(out[i], pal[(bits >> (2 * i)) & 3], 4);
+}
+inline void DecodeCtx1(const uint8_t* b, uint8_t out[16][4], bool fast = false) {
   // After the fetch endian swap each 16-bit endpoint is 0xRRGG.
   const uint8_t r0 = b[1], g0 = b[0], r1 = b[3], g1 = b[2];
-  const uint8_t pal[4][2] = {
-      {r0, g0}, {r1, g1},
-      {uint8_t((2 * r0 + r1) / 3), uint8_t((2 * g0 + g1) / 3)},
-      {uint8_t((r0 + 2 * r1) / 3), uint8_t((g0 + 2 * g1) / 3)}};
-  uint32_t bits = uint32_t(b[4]) | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24;
-  for (int i = 0; i < 16; ++i) { uint32_t k = (bits >> (2 * i)) & 3; out[i][0] = pal[k][0]; out[i][1] = pal[k][1]; out[i][2] = 0; out[i][3] = 255; }
+  const uint8_t pal[4][4] = {
+      {r0, g0, 0, 255}, {r1, g1, 0, 255},
+      {uint8_t((2 * r0 + r1) / 3), uint8_t((2 * g0 + g1) / 3), 0, 255},
+      {uint8_t((r0 + 2 * r1) / 3), uint8_t((g0 + 2 * g1) / 3), 0, 255}};
+  ExpandColorIndices(b + 4, pal, out, fast);
 }
 
 // Xenia texture_util (BSD-3-Clause): deslocamento em bytes de (x, y) numa superfície tiled 2D.
@@ -128,7 +159,7 @@ inline void Swap(uint8_t* p, uint32_t n, uint32_t endian) {
 inline void Rgb565(uint16_t c, uint8_t* o) {
   o[0] = uint8_t(((c >> 11) & 31) * 255 / 31); o[1] = uint8_t(((c >> 5) & 63) * 255 / 63); o[2] = uint8_t((c & 31) * 255 / 31);
 }
-inline void DecodeColorBlock(const uint8_t* b, uint8_t out[16][4], bool dxt1) {
+inline void DecodeColorBlock(const uint8_t* b, uint8_t out[16][4], bool dxt1, bool fast = false) {
   uint16_t c0 = uint16_t(b[0] | b[1] << 8), c1 = uint16_t(b[2] | b[3] << 8);
   uint8_t pal[4][4];
   Rgb565(c0, pal[0]); Rgb565(c1, pal[1]); pal[0][3] = pal[1][3] = 255;
@@ -137,8 +168,7 @@ inline void DecodeColorBlock(const uint8_t* b, uint8_t out[16][4], bool dxt1) {
     else { pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2); pal[3][k] = 0; }
   }
   pal[2][3] = 255; pal[3][3] = (dxt1 && c0 <= c1) ? 0 : 255;
-  uint32_t bits = uint32_t(b[4]) | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24;
-  for (int i = 0; i < 16; ++i) std::memcpy(out[i], pal[(bits >> (2 * i)) & 3], 4);
+  ExpandColorIndices(b + 4, pal, out, fast);
 }
 inline void DecodeAlpha5(const uint8_t* b, uint8_t out[16][4]) {
   uint8_t a[8] = {b[0], b[1]};
@@ -166,6 +196,10 @@ using Reader = const uint8_t* (*)(uint32_t address, uint32_t size);
 
 // Decodifica o nível 0 para RGBA8 (width*height*4 bytes em `out`). Devolve false se não suportado.
 inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint32_t oy, std::vector<uint8_t>& out) {
+  static const bool fastBlocks = [] {
+    const char* value = std::getenv("NIER_TEXTURE_BLOCK_FAST");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
   if (!Supported(t.format) || t.dimension != 1 /* 2D */) return false;
   const bool block = Block(t.format);
   const uint32_t bpe = BytesPerElement(t.format);
@@ -187,9 +221,9 @@ inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint3
       Swap(e, bpe, t.endian);
       if (block) {
         uint8_t px[16][4];
-        if (t.format == kDXT1) DecodeColorBlock(e, px, true);
+        if (t.format == kDXT1) DecodeColorBlock(e, px, true, fastBlocks);
         else if (t.format == kDXT3 || t.format == kDXT5) {
-          DecodeColorBlock(e + 8, px, false);
+          DecodeColorBlock(e + 8, px, false, fastBlocks);
           if (t.format == kDXT5) DecodeAlpha5(e, px);
           else for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][3] = uint8_t(n * 17); }
         } else if (t.format == kDXN) {  // dois blocos BC4: x e y (mapa de normais)
@@ -203,7 +237,14 @@ inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint3
         } else if (t.format == kDXT3A) {
           for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][0] = uint8_t(n * 17); px[i][1] = px[i][2] = 0; px[i][3] = 255; }
         } else {
-          DecodeCtx1(e, px);
+          DecodeCtx1(e, px, fastBlocks);
+        }
+        if (fastBlocks && (x + 1) * 4 <= t.width && (y + 1) * 4 <= t.height) {
+          const size_t stride = size_t(t.width) * 4;
+          uint8_t* dst = out.data() + size_t(y * 4) * stride + x * 16;
+          for (unsigned row = 0; row < 4; ++row)
+            std::memcpy(dst + row * stride, px[row * 4], 16);
+          continue;
         }
         for (int i = 0; i < 16; ++i) {
           uint32_t px_x = x * 4 + (i & 3), px_y = y * 4 + (i >> 2);

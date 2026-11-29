@@ -39,6 +39,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -185,6 +186,8 @@ struct Frame {
   std::vector<Cmd> cmds;
   std::vector<std::shared_ptr<SkinJob>> skinJobs;  // jobs do skinning deste quadro (donos compartilhados com o pool)
   uint32_t presentInterval = 1;
+  Clock::time_point queuedAt{};
+  double producerMs = 0, queueWaitMs = 0;
   size_t bufferBytes = 0; // conservative accounting, including references shared by draws
   void Clear() { blob.clear(); cmds.clear(); skinJobs.clear(); bufferBytes = 0; }
 };
@@ -676,6 +679,13 @@ GLuint White() {
 double g_pResolve = 0; uint32_t g_resolves = 0, g_resolveCopies = 0;
 double g_pTarget = 0, g_pState = 0, g_pBuffers = 0, g_pDraw = 0, g_pFinish = 0;
 double Ms(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+double StallThreshold() {
+  static const double ms = [] {
+    const char* value = std::getenv("NIER_STALL_MS");
+    return value ? std::atof(value) : 0.0;
+  }();
+  return ms;
+}
 double g_textureMs = 0, g_sigMs = 0, g_decodeMs = 0, g_uploadMs = 0, g_replayMs = 0, g_swapMs = 0;
 // C1-H2 frameskip na fila de replay (lógica do NieR é por Δt real: o jogo não pode esperar o GL).
 // NIER_FRAMESKIP=auto: se a thread GL ainda não pegou o quadro anterior, o novo o substitui (o antigo é pulado) em
@@ -1104,7 +1114,7 @@ std::string StripUnusedVaryings(const std::string& src, uint8_t psInputMask) {
 }
 // Descarte por volume no CPU: reconhece no VS traduzido "opos.c = dot(VC[k].s, r[n].s)" nas 4 componentes e
 // "r[n].xyz = a<m>.xyz, w = 1" (posição = atributo m); as 4 linhas VC[k] (índices compactados) são a MVP.
-CullInfo ParseCull(const std::string& src) {
+CullInfo ParseCullRegex(const std::string& src) {
   CullInfo ci;
   static const std::regex opos(R"(vec4 va = VC\[(\d+)\]\.(\w+);\n\s*vec4 vb = r\[(\d+)\]\.(\w+);\n\s*vec4 vr = vec4\(dot\(va, vb\)\);\n\s*opos\.([xyzw]) = vr\.)");
   int reg = -1;
@@ -1157,6 +1167,134 @@ CullInfo ParseCull(const std::string& src) {
   if (!std::regex_search(src, mi, src1)) return ci;
   if ((ci.posInput = posOf(from)) < 0) return ci;
   ci.idxInput = std::stoi(mi[1].str()); ci.relBase = rel[0]; ci.ext = true;
+  return ci;
+}
+
+struct ShaderText {
+  std::string_view rest;
+
+  bool Take(std::string_view text) {
+    if (!rest.starts_with(text)) return false;
+    rest.remove_prefix(text.size());
+    return true;
+  }
+  bool NextLine() {
+    if (!Take("\n")) return false;
+    while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.front()))) rest.remove_prefix(1);
+    return true;
+  }
+  std::string_view Word() {
+    size_t end = 0;
+    while (end < rest.size() && (std::isalnum(static_cast<unsigned char>(rest[end])) || rest[end] == '_')) ++end;
+    const auto value = rest.substr(0, end);
+    rest.remove_prefix(end);
+    return value;
+  }
+  bool Number(int& value) {
+    if (rest.empty() || rest.front() < '0' || rest.front() > '9') return false;
+    const auto end = rest.data() + rest.size();
+    const auto parsed = std::from_chars(rest.data(), end, value);
+    if (parsed.ec != std::errc{}) return false;
+    rest.remove_prefix(size_t(parsed.ptr - rest.data()));
+    return true;
+  }
+};
+
+struct CullDot {
+  int constant = -1, source = -1, destination = -1;
+  unsigned component = 0;
+  bool relative = false, straight = false;
+};
+
+std::vector<CullDot> CullDots(std::string_view src) {
+  constexpr std::string_view prefix = "vec4 va = VC[";
+  constexpr std::string_view axes = "xyzw";
+  std::vector<CullDot> dots;
+  for (size_t at = 0; (at = src.find(prefix, at)) != src.npos; at += prefix.size()) {
+    ShaderText line{src.substr(at + prefix.size())};
+    CullDot dot;
+    dot.relative = line.Take("nx_clamp_int(");
+    if (!line.Number(dot.constant)) continue;
+    if (dot.relative) {
+      int ignored;
+      if (!line.Take(" + addr, ") || !line.Number(ignored) || !line.Take(", ") ||
+          !line.Number(ignored) || !line.Take(")")) continue;
+    }
+    if (!line.Take("].")) continue;
+    const auto swizzle = line.Word();
+    if (swizzle.empty() || !line.Take(";") || !line.NextLine() ||
+        !line.Take("vec4 vb = r[") || !line.Number(dot.source) || !line.Take("].")) continue;
+    const auto other = line.Word();
+    if (other.empty() || !line.Take(";") || !line.NextLine() ||
+        !line.Take("vec4 vr = vec4(dot(va, vb));") || !line.NextLine()) continue;
+    if (!line.Take("opos.")) {
+      if (!line.Take("r[") || !line.Number(dot.destination) || !line.Take("].")) continue;
+    }
+    if (line.rest.empty()) continue;
+    const size_t component = axes.find(line.rest.front());
+    if (component == axes.npos) continue;
+    line.rest.remove_prefix(1);
+    if (!line.Take(" = vr.")) continue;
+    dot.component = unsigned(component);
+    dot.straight = swizzle == other && swizzle.size() == 4 &&
+                   std::all_of(axes.begin(), axes.end(), [&](char axis) { return swizzle.find(axis) != swizzle.npos; });
+    dots.push_back(dot);
+  }
+  return dots;
+}
+
+int CullPositionInput(std::string_view src, int reg) {
+  const std::string r = "r[" + std::to_string(reg) + "].";
+  const std::string prefix = r + "x = a";
+  for (size_t at = 0; (at = src.find(prefix, at)) != src.npos; at += prefix.size()) {
+    ShaderText line{src.substr(at + prefix.size())};
+    int x, y, z;
+    if (line.Number(x) && line.Take(".x;") && line.NextLine() && line.Take(r) &&
+        line.Take("y = a") && line.Number(y) && line.Take(".y;") && line.NextLine() &&
+        line.Take(r) && line.Take("z = a") && line.Number(z) && line.Take(".z;") &&
+        line.NextLine() && line.Take(r) && line.Take("w = 1.0;")) return x == y && y == z ? x : -1;
+  }
+  return -1;
+}
+
+CullInfo ParseCull(const std::string& src) {
+  static const bool fast = [] {
+    const char* value = std::getenv("NIER_SHADER_FAST_PARSE");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (!fast) return ParseCullRegex(src);
+  CullInfo ci;
+  int reg = -1;
+  const auto dots = CullDots(src);
+  for (const auto& dot : dots) {
+    if (dot.relative || dot.destination >= 0) continue;
+    if (!dot.straight || (reg >= 0 && reg != dot.source)) return ci;
+    reg = dot.source;
+    ci.row[dot.component] = dot.constant;
+  }
+  if (reg < 0 || std::any_of(std::begin(ci.row), std::end(ci.row), [](int row) { return row < 0; })) return ci;
+  ci.posInput = CullPositionInput(src, reg);
+  if (ci.posInput >= 0) { ci.ok = true; return ci; }
+
+  int from = -1, count = 0;
+  for (const auto& dot : dots) {
+    if (dot.relative || dot.destination != reg) continue;
+    if (!dot.straight || ci.world[dot.component] >= 0 || (from >= 0 && dot.source != from)) {
+      count = 0;
+      break;
+    }
+    ci.world[dot.component] = dot.constant;
+    from = dot.source;
+    ++count;
+  }
+  if (count == 4 && from != reg && (ci.posInput = CullPositionInput(src, from)) >= 0) {
+    ci.ext = true;
+    return ci;
+  }
+  // The bone-index pattern is only relevant if the preceding relative dots exist.
+  if (std::any_of(dots.begin(), dots.end(), [reg](const CullDot& dot) {
+        return dot.relative && dot.destination == reg;
+      })) return ParseCullRegex(src);
   return ci;
 }
 const CullInfo& CullInfoFor(const GuestShader& vs) {
@@ -4137,6 +4275,12 @@ void RenderThread() {
     }
     g_queueCv.notify_all();
     auto tr = Clock::now();
+    const double stall = StallThreshold();
+    const double textureStart = g_textureMs, decodeStart = g_decodeMs;
+#ifdef NIER_RENDER_VULKAN
+    const double pipelineStart = stall > 0 ? nxgl::PipelineCreateMs() : 0;
+    const uint64_t submitsStart = stall > 0 ? nxgl::QueueSubmits() : 0;
+#endif
     static bool abCycle = std::getenv("NIER_AB_CYCLE") != nullptr;
     static int abPeriod = std::getenv("NIER_AB_PERIOD") ? std::max(2, std::atoi(std::getenv("NIER_AB_PERIOD"))) : 6;
     static Clock::time_point abStart{}; static bool abOn = false;
@@ -4172,6 +4316,20 @@ void RenderThread() {
     }
     g_swapMs += std::chrono::duration<double, std::milli>(now - tp).count();
     g_lastFrameMs = std::chrono::duration<double, std::milli>(now - last).count();
+    if (stall > 0 && Ms(last, now) >= stall && work.queuedAt != Clock::time_point{}) {
+      double pipelineMs = 0;
+      uint64_t submits = 0;
+#ifdef NIER_RENDER_VULKAN
+      pipelineMs = nxgl::PipelineCreateMs() - pipelineStart;
+      submits = nxgl::QueueSubmits() - submitsStart;
+#endif
+      std::fprintf(stderr, "[nier-stall] frame=%llu t=%.6f interval=%.2f idle=%.2f game=%.2f queue_wait=%.2f queued=%.2f replay=%.2f program=%.2f pipeline=%.2f texture=%.2f decode=%.2f present=%.2f submits=%llu\n",
+                   static_cast<unsigned long long>(g_frames.load() + 1),
+                   std::chrono::duration<double>(now.time_since_epoch()).count(), Ms(last, now),
+                   Ms(last, tr), work.producerMs, work.queueWaitMs, Ms(work.queuedAt, tr),
+                   Ms(tr, tp), g_programMs, pipelineMs, g_textureMs - textureStart,
+                   g_decodeMs - decodeStart, Ms(tp, now), static_cast<unsigned long long>(submits));
+    }
     last = now;
     uint64_t n = ++g_frames;
     TrimGuestTextures(n);
@@ -4843,6 +5001,14 @@ void Present() {
     return;
   }
   auto waitStart = Clock::now();
+  static Clock::time_point previousSubmit{};
+  auto recordQueueTimes = [&] {
+    if (StallThreshold() <= 0) return;
+    g_inflight.queuedAt = Clock::now();
+    g_inflight.producerMs = previousSubmit == Clock::time_point{} ? 0 : Ms(previousSubmit, waitStart);
+    g_inflight.queueWaitMs = Ms(waitStart, g_inflight.queuedAt);
+    previousSubmit = g_inflight.queuedAt;
+  };
   std::unique_lock lock(g_queueMutex);
   if (mode == 0 && g_hasQueuedFrame && !g_quit && burst < 3 && g_traceFrame.load() < 0) {
     // auto: a thread GL está ocupada; o quadro novo toma o lugar do que ainda não começou (esse é pulado)
@@ -4850,6 +5016,7 @@ void Present() {
     g_inflight.cmds.swap(g_building.cmds);
     g_inflight.skinJobs.swap(g_building.skinJobs);
     g_inflight.presentInterval = g_interval;
+    recordQueueTimes();
     g_building.Clear();
     noteDrop();
     return;
@@ -4864,6 +5031,7 @@ void Present() {
   g_inflight.cmds.swap(g_building.cmds);
   g_inflight.skinJobs.swap(g_building.skinJobs);
   g_inflight.presentInterval = g_interval;
+  recordQueueTimes();
   g_building.Clear();
   g_hasQueuedFrame = true;
   lock.unlock();
