@@ -5,6 +5,8 @@
 // Copyright (c) 2015 Ben Vanik); o restante é código deste projeto (MIT).
 #pragma once
 
+#include "texture_decode_pool.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -211,81 +213,90 @@ inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint3
   if (!src) return false;
   uint32_t log2Bpp = bpe == 1 ? 0 : bpe == 2 ? 1 : bpe == 4 ? 2 : bpe == 8 ? 3 : 4;
   out.assign(size_t(t.width) * t.height * 4, 0);
-  uint8_t e[16];
-  for (uint32_t y = 0; y < bh; ++y) {
-    int32_t rowBase = t.tiled ? TiledOuter(int32_t(y + oy), int32_t(alignedW), log2Bpp) : 0;
-    for (uint32_t x = 0; x < bw; ++x) {
-      uint32_t off = t.tiled ? uint32_t(TiledInner(int32_t(x + ox), int32_t(y + oy), log2Bpp, rowBase)) : ((y + oy) * pitchE + x + ox) * bpe;
-      if (off + bpe > span) continue;
-      std::memcpy(e, src + off, bpe);
-      Swap(e, bpe, t.endian);
-      if (block) {
-        uint8_t px[16][4];
-        if (t.format == kDXT1) DecodeColorBlock(e, px, true, fastBlocks);
-        else if (t.format == kDXT3 || t.format == kDXT5) {
-          DecodeColorBlock(e + 8, px, false, fastBlocks);
-          if (t.format == kDXT5) DecodeAlpha5(e, px);
-          else for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][3] = uint8_t(n * 17); }
-        } else if (t.format == kDXN) {  // dois blocos BC4: x e y (mapa de normais)
-          uint8_t r[16], g[16];
-          DecodeBc4(e, r); DecodeBc4(e + 8, g);
-          for (int i = 0; i < 16; ++i) { px[i][0] = r[i]; px[i][1] = g[i]; px[i][2] = 0; px[i][3] = 255; }
-        } else if (t.format == kDXT5A) {
-          uint8_t r[16];
-          DecodeBc4(e, r);
-          for (int i = 0; i < 16; ++i) { px[i][0] = r[i]; px[i][1] = px[i][2] = 0; px[i][3] = 255; }
-        } else if (t.format == kDXT3A) {
-          for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][0] = uint8_t(n * 17); px[i][1] = px[i][2] = 0; px[i][3] = 255; }
-        } else {
-          DecodeCtx1(e, px, fastBlocks);
-        }
-        if (fastBlocks && (x + 1) * 4 <= t.width && (y + 1) * 4 <= t.height) {
-          const size_t stride = size_t(t.width) * 4;
-          uint8_t* dst = out.data() + size_t(y * 4) * stride + x * 16;
-          for (unsigned row = 0; row < 4; ++row)
-            std::memcpy(dst + row * stride, px[row * 4], 16);
+  const auto decodeRows = [&](uint32_t from, uint32_t to) {
+    uint8_t e[16];
+    for (uint32_t y = from; y < to; ++y) {
+      int32_t rowBase = t.tiled ? TiledOuter(int32_t(y + oy), int32_t(alignedW), log2Bpp) : 0;
+      for (uint32_t x = 0; x < bw; ++x) {
+        uint32_t off = t.tiled ? uint32_t(TiledInner(int32_t(x + ox), int32_t(y + oy), log2Bpp, rowBase)) : ((y + oy) * pitchE + x + ox) * bpe;
+        if (off + bpe > span) continue;
+        std::memcpy(e, src + off, bpe);
+        Swap(e, bpe, t.endian);
+        if (block) {
+          uint8_t px[16][4];
+          if (t.format == kDXT1) DecodeColorBlock(e, px, true, fastBlocks);
+          else if (t.format == kDXT3 || t.format == kDXT5) {
+            DecodeColorBlock(e + 8, px, false, fastBlocks);
+            if (t.format == kDXT5) DecodeAlpha5(e, px);
+            else for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][3] = uint8_t(n * 17); }
+          } else if (t.format == kDXN) {  // dois blocos BC4: x e y (mapa de normais)
+            uint8_t r[16], g[16];
+            DecodeBc4(e, r); DecodeBc4(e + 8, g);
+            for (int i = 0; i < 16; ++i) { px[i][0] = r[i]; px[i][1] = g[i]; px[i][2] = 0; px[i][3] = 255; }
+          } else if (t.format == kDXT5A) {
+            uint8_t r[16];
+            DecodeBc4(e, r);
+            for (int i = 0; i < 16; ++i) { px[i][0] = r[i]; px[i][1] = px[i][2] = 0; px[i][3] = 255; }
+          } else if (t.format == kDXT3A) {
+            for (int i = 0; i < 16; ++i) { uint8_t n = uint8_t((e[i / 2] >> (4 * (i & 1))) & 15); px[i][0] = uint8_t(n * 17); px[i][1] = px[i][2] = 0; px[i][3] = 255; }
+          } else {
+            DecodeCtx1(e, px, fastBlocks);
+          }
+          if (fastBlocks && (x + 1) * 4 <= t.width && (y + 1) * 4 <= t.height) {
+            const size_t stride = size_t(t.width) * 4;
+            uint8_t* dst = out.data() + size_t(y * 4) * stride + x * 16;
+            for (unsigned row = 0; row < 4; ++row)
+              std::memcpy(dst + row * stride, px[row * 4], 16);
+            continue;
+          }
+          for (int i = 0; i < 16; ++i) {
+            uint32_t px_x = x * 4 + (i & 3), px_y = y * 4 + (i >> 2);
+            if (px_x < t.width && px_y < t.height) std::memcpy(&out[(size_t(px_y) * t.width + px_x) * 4], px[i], 4);
+          }
           continue;
         }
-        for (int i = 0; i < 16; ++i) {
-          uint32_t px_x = x * 4 + (i & 3), px_y = y * 4 + (i >> 2);
-          if (px_x < t.width && px_y < t.height) std::memcpy(&out[(size_t(px_y) * t.width + px_x) * 4], px[i], 4);
+        uint8_t* o = &out[(size_t(y) * t.width + x) * 4];
+        o[1] = o[2] = 0; o[3] = 255;
+        switch (t.format) {
+          case k8888: o[0] = e[0]; o[1] = e[1]; o[2] = e[2]; o[3] = e[3]; break;  // componentes x y z w (swizzle abaixo)
+          case k565: Rgb565(uint16_t(e[0] | e[1] << 8), o); break;
+          case k4444: { uint16_t c = uint16_t(e[0] | e[1] << 8); o[0] = uint8_t(((c >> 8) & 15) * 17); o[1] = uint8_t(((c >> 4) & 15) * 17); o[2] = uint8_t((c & 15) * 17); o[3] = uint8_t((c >> 12) * 17); break; }
+          case k1555: { uint16_t c = uint16_t(e[0] | e[1] << 8); o[0] = uint8_t(((c >> 10) & 31) * 255 / 31); o[1] = uint8_t(((c >> 5) & 31) * 255 / 31); o[2] = uint8_t((c & 31) * 255 / 31); o[3] = (c >> 15) ? 255 : 0; break; }
+          case k2101010: { uint32_t c = uint32_t(e[0]) | e[1] << 8 | e[2] << 16 | uint32_t(e[3]) << 24; o[0] = uint8_t((c & 1023) * 255 / 1023); o[1] = uint8_t(((c >> 10) & 1023) * 255 / 1023); o[2] = uint8_t(((c >> 20) & 1023) * 255 / 1023); o[3] = uint8_t((c >> 30) * 85); break; }
+          case k8: o[0] = o[1] = o[2] = o[3] = e[0]; break;  // mantido: planos de vídeo dependem da réplica
+          case k8A: case k8B: o[0] = e[0]; break;
+          case k88: o[0] = e[0]; o[1] = e[1]; break;
+          case k16: o[0] = e[1]; break;
+          case k1616: o[0] = e[1]; o[1] = e[3]; break;
+          case k16161616: o[0] = e[1]; o[1] = e[3]; o[2] = e[5]; o[3] = e[7]; break;
+          case k16Expand: case k16Float: o[0] = Unorm(HalfToFloat(uint16_t(e[0] | e[1] << 8))); break;
+          case k1616Expand: case k1616Float: o[0] = Unorm(HalfToFloat(uint16_t(e[0] | e[1] << 8))); o[1] = Unorm(HalfToFloat(uint16_t(e[2] | e[3] << 8))); break;
+          case k16161616Expand: case k16161616Float:
+            for (int c = 0; c < 4; ++c) o[c] = Unorm(HalfToFloat(uint16_t(e[2 * c] | e[2 * c + 1] << 8)));
+            break;
+          case k32Float: { float v; std::memcpy(&v, e, 4); o[0] = Unorm(v); break; }
+          case k32323232Float: for (int c = 0; c < 4; ++c) { float v; std::memcpy(&v, e + 4 * c, 4); o[c] = Unorm(v); } break;
+          default: o[0] = 255; o[1] = o[2] = 255; break;
         }
-        continue;
-      }
-      uint8_t* o = &out[(size_t(y) * t.width + x) * 4];
-      o[1] = o[2] = 0; o[3] = 255;
-      switch (t.format) {
-        case k8888: o[0] = e[0]; o[1] = e[1]; o[2] = e[2]; o[3] = e[3]; break;  // componentes x y z w (swizzle abaixo)
-        case k565: Rgb565(uint16_t(e[0] | e[1] << 8), o); break;
-        case k4444: { uint16_t c = uint16_t(e[0] | e[1] << 8); o[0] = uint8_t(((c >> 8) & 15) * 17); o[1] = uint8_t(((c >> 4) & 15) * 17); o[2] = uint8_t((c & 15) * 17); o[3] = uint8_t((c >> 12) * 17); break; }
-        case k1555: { uint16_t c = uint16_t(e[0] | e[1] << 8); o[0] = uint8_t(((c >> 10) & 31) * 255 / 31); o[1] = uint8_t(((c >> 5) & 31) * 255 / 31); o[2] = uint8_t((c & 31) * 255 / 31); o[3] = (c >> 15) ? 255 : 0; break; }
-        case k2101010: { uint32_t c = uint32_t(e[0]) | e[1] << 8 | e[2] << 16 | uint32_t(e[3]) << 24; o[0] = uint8_t((c & 1023) * 255 / 1023); o[1] = uint8_t(((c >> 10) & 1023) * 255 / 1023); o[2] = uint8_t(((c >> 20) & 1023) * 255 / 1023); o[3] = uint8_t((c >> 30) * 85); break; }
-        case k8: o[0] = o[1] = o[2] = o[3] = e[0]; break;  // mantido: planos de vídeo dependem da réplica
-        case k8A: case k8B: o[0] = e[0]; break;
-        case k88: o[0] = e[0]; o[1] = e[1]; break;
-        case k16: o[0] = e[1]; break;
-        case k1616: o[0] = e[1]; o[1] = e[3]; break;
-        case k16161616: o[0] = e[1]; o[1] = e[3]; o[2] = e[5]; o[3] = e[7]; break;
-        case k16Expand: case k16Float: o[0] = Unorm(HalfToFloat(uint16_t(e[0] | e[1] << 8))); break;
-        case k1616Expand: case k1616Float: o[0] = Unorm(HalfToFloat(uint16_t(e[0] | e[1] << 8))); o[1] = Unorm(HalfToFloat(uint16_t(e[2] | e[3] << 8))); break;
-        case k16161616Expand: case k16161616Float:
-          for (int c = 0; c < 4; ++c) o[c] = Unorm(HalfToFloat(uint16_t(e[2 * c] | e[2 * c + 1] << 8)));
-          break;
-        case k32Float: { float v; std::memcpy(&v, e, 4); o[0] = Unorm(v); break; }
-        case k32323232Float: for (int c = 0; c < 4; ++c) { float v; std::memcpy(&v, e + 4 * c, 4); o[c] = Unorm(v); } break;
-        default: o[0] = 255; o[1] = o[2] = 255; break;
       }
     }
-  }
-  // Swizzle da fetch constant (como a Xenia: amostra os componentes e depois escolhe x/y/z/w).
-  if (t.swizzle != 0x688) {
-    uint32_t sel[4];
-    for (int c = 0; c < 4; ++c) sel[c] = (t.swizzle >> (3 * c)) & 7;
-    for (size_t i = 0; i < out.size(); i += 4) {
-      uint8_t in[4] = {out[i], out[i + 1], out[i + 2], out[i + 3]};
-      for (int c = 0; c < 4; ++c) out[i + c] = sel[c] < 4 ? in[sel[c]] : sel[c] == 5 ? 255 : 0;
+    // Swizzle da fetch constant (como a Xenia: amostra os componentes e depois escolhe x/y/z/w).
+    if (t.swizzle != 0x688) {
+      uint32_t sel[4];
+      for (int c = 0; c < 4; ++c) sel[c] = (t.swizzle >> (3 * c)) & 7;
+      const uint32_t rowsPerBlock = block ? 4 : 1;
+      const size_t first = size_t(from * rowsPerBlock) * t.width * 4;
+      const size_t end = size_t(std::min(to * rowsPerBlock, t.height)) * t.width * 4;
+      for (size_t i = first; i < end; i += 4) {
+        uint8_t in[4] = {out[i], out[i + 1], out[i + 2], out[i + 3]};
+        for (int c = 0; c < 4; ++c) out[i + c] = sel[c] < 4 ? in[sel[c]] : sel[c] == 5 ? 255 : 0;
+      }
     }
-  }
+  };
+  if (block && size_t(t.width) * t.height >= 256u * 256u && bh >= 16 && ParallelTextureDecode())
+    TextureDecoders().Run(bh, std::cref(decodeRows));
+  else
+    decodeRows(0, bh);
   return true;
 }
 

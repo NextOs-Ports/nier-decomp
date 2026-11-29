@@ -36,6 +36,8 @@ Registradores do guest em variáveis locais, PGO e cortes no renderizador levara
 
 O Aquário 132 usa o executável do lote 15 com preparação de pipelines Vulkan e a lista aprendida na vila. A caminhada marcou 17,61 FPS. No giro, ainda houve sete intervalos acima de 100,5 ms, e o log registrou ligações de programas durante a revelação de novos materiais. [Tempos do HDMI e identificação da versão](../evidence/giro-camera-20261129.md)
 
+Na rodada PIXEL-h1-stall, a 400 MHz, o giro deu 22,8 FPS e o maior intervalo foi de 150 ms; a textura consumiu até 83 ms em um quadro. A entrega seguinte divide a decodificação de texturas grandes no mesmo quadro, prepara os estágios Vulkan em auxiliares e reutiliza buffers de vértices idênticos. A comparação no PC conservou a imagem. A prova integrada usa 846 MHz. [Classificação dos quadros e chaves A/B](../evidence/giro-pixel-1h-20261129.md)
+
 ## Rodadas de 100 funções em 29/11/2026
 
 O Aquário 132 está com o lote 15 instalado, totalizando 700 funções nos lotes da série. [Medições e identificação dos executáveis](../evidence/cpp-lotes-11-15-20261129.md)
