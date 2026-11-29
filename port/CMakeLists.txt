@@ -26,10 +26,13 @@ endif()
 
 rexglue_setup_target(nier)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(NIER_AUDIO_HOOK_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/audio_clock.cpp")
+    target_sources(nier PRIVATE "${NIER_AUDIO_HOOK_SOURCE}")
     target_link_libraries(nier PRIVATE rt)
 endif()
 
 # Renderizador GLES2 próprio (port/render, C1). Ver docs/RENDER.md.
+option(NIER_THINLTO "ThinLTO with the approved four-job link limit" OFF)
 option(NIER_RENDER_GLES2 "Renderizador GLES2 nativo (ganchos do D3D 9328)" OFF)
 if(NIER_RENDER_GLES2)
     add_subdirectory(render)
@@ -51,6 +54,9 @@ if(NIER_DECOMP_OVERRIDES)
     set(NIER_DECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set(NIER_DECOMP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/nier_decomp_overrides.h")
     set(NIER_DECOMP_GEN_ARGS "${NIER_DECOMP_ROOT}/progress/functions.json" "${NIER_DECOMP_HEADER}")
+    if(NIER_AUDIO_HOOK_SOURCE)
+        list(APPEND NIER_DECOMP_GEN_ARGS --hook-source "${NIER_AUDIO_HOOK_SOURCE}")
+    endif()
     foreach(run IN LISTS NIER_DECOMP_RUNS)
         list(APPEND NIER_DECOMP_GEN_ARGS --run "${run}")
     endforeach()
@@ -66,7 +72,8 @@ if(NIER_DECOMP_OVERRIDES)
         message(FATAL_ERROR "gen_overrides_header.py falhou")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${NIER_DECOMP_ROOT}/progress/functions.json" ${NIER_DECOMP_RUNS} ${NIER_DECOMP_OVERRIDES_LIST} ${NIER_DECOMP_EXCLUDE})
+        "${NIER_DECOMP_ROOT}/progress/functions.json" "${CMAKE_CURRENT_SOURCE_DIR}/render/d3d_hooks.cpp"
+        ${NIER_AUDIO_HOOK_SOURCE} ${NIER_DECOMP_RUNS} ${NIER_DECOMP_OVERRIDES_LIST} ${NIER_DECOMP_EXCLUDE})
     file(GLOB_RECURSE NIER_DECOMP_SOURCES CONFIGURE_DEPENDS "${NIER_DECOMP_ROOT}/src/decomp/*.cpp")
     add_library(nier_decomp OBJECT ${NIER_DECOMP_SOURCES})
     target_include_directories(nier_decomp PRIVATE
@@ -86,23 +93,39 @@ endif()
 # Optional protocol-only backend for CPU boot diagnostics. It produces no image.
 set(REXGLUE_PLUGIN_SOURCE "" CACHE PATH "Private ReXGlue source matching the SDK")
 if(REXGLUE_PLUGIN_SOURCE)
+    set(_gpu_processor "${REXGLUE_PLUGIN_SOURCE}/src/graphics/command_processor.cpp")
+    set(_gpu_wait_patch "${CMAKE_CURRENT_SOURCE_DIR}/../tools/recomp/sdk/null-gpu-event.patch")
+    set(_gpu_worker "${CMAKE_CURRENT_BINARY_DIR}/private-gpu/command_processor.cpp")
+    add_custom_command(OUTPUT "${_gpu_worker}"
+        COMMAND ${CMAKE_COMMAND} "-DINPUT=${_gpu_processor}" "-DOUTPUT=${_gpu_worker}"
+            "-DPATCH=${_gpu_wait_patch}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/prepare_gpu_wait.cmake"
+        DEPENDS "${_gpu_processor}" "${_gpu_wait_patch}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/prepare_gpu_wait.cmake"
+        VERBATIM)
     add_library(rexgpu-null SHARED
         src/diagnostic_null_gpu.cpp
         ${REXGLUE_PLUGIN_SOURCE}/src/graphics/graphics_system.cpp
-        ${REXGLUE_PLUGIN_SOURCE}/src/graphics/command_processor.cpp
+        "${_gpu_worker}"
         ${REXGLUE_PLUGIN_SOURCE}/src/graphics/register_file.cpp
         ${REXGLUE_PLUGIN_SOURCE}/src/graphics/registers.cpp
         ${REXGLUE_PLUGIN_SOURCE}/src/graphics/flags.cpp)
     target_link_libraries(rexgpu-null PRIVATE rex::runtime)
-    target_include_directories(rexgpu-null PRIVATE ${REXGLUE_PLUGIN_SOURCE}/thirdparty/renderdoc)
+    target_include_directories(rexgpu-null PRIVATE ${REXGLUE_PLUGIN_SOURCE}/thirdparty/renderdoc
+        ${REXGLUE_PLUGIN_SOURCE}/src/graphics)
     target_link_options(rexgpu-null PRIVATE -Wl,--no-undefined)
     rexglue_apply_target_settings(rexgpu-null)
 endif()
 
-option(NIER_THINLTO "ThinLTO with the approved four-job link limit" OFF)
 if(NIER_THINLTO)
     target_compile_options(nier PRIVATE -flto=thin)
     target_compile_options(nier_recomp PRIVATE -flto=thin)
+    foreach(component nier_decomp nier_render)
+        if(TARGET ${component})
+            target_compile_options(${component} PRIVATE -flto=thin)
+        endif()
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(nier PRIVATE "-Wl,--build-id=sha1")
+    endif()
     target_link_options(nier PRIVATE -fuse-ld=lld -flto=thin
         "-Wl,--thinlto-jobs=4"
         "-Wl,--thinlto-cache-dir=${CMAKE_CURRENT_BINARY_DIR}/thinlto-cache")

@@ -2,7 +2,9 @@
 
 ## 2026-11-28
 
-- Oito reconstruções aceleram a decodificação e a reamostragem do áudio, o buffer circular e as consultas de colisão contra caixas e triângulos. Cada rotina foi comparada 2.000 vezes com a tradução do original.
+- O Aquário preserva a muralha distante da vila. O mixer entrega a música com menos cortes e o renderizador reduz as esperas entre quadros. O novo banco de comparação registra FPS e tempos de apresentação na saída HDMI.
+
+- Onze reconstruções aceleram a decodificação, a reamostragem e a filtragem do áudio, o buffer circular, as consultas de colisão e a animação por chaves de rotação. Cada rotina foi comparada 2.000 vezes com a tradução do original.
 
 - Vila em cores com terreno, pedras, ponte e caixa de correio visíveis. Corrigidos os predicados do filtro HSV, as constantes de material da GPU, a declaração de vértices e a profundidade no passe de água.
 - No Aquário Vulkan, as texturas compatíveis usam os mipmaps do jogo e uma representação mais compacta para a cor. A busca de nomes, a busca de material, a mistura de áudio e o produto de matrizes têm reconstruções nativas verificadas.

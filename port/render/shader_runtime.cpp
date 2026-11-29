@@ -7,9 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <map>
 #include <regex>
-#include <set>
+#include <chrono>
+#include <array>
+#include <bitset>
+#include <charconv>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -114,13 +116,27 @@ void CompactConstants(GuestShader& s) {
   const std::string decl = "uniform vec4 " + name + "[256];";
   size_t at = s.source.find(decl);
   if (at == std::string::npos) return;
-  static const std::regex extra(R"(uniform\s+(?:\w+\s+)?(?:float|int|bool|vec[234]|ivec[234]|bvec[234]|mat[234]|sampler2D)\s+\w+\s*;)");
-  std::string withoutDecl = s.source;
-  withoutDecl.erase(at, decl.size());
-  int extras = int(std::distance(std::sregex_iterator(withoutDecl.begin(), withoutDecl.end(), extra), std::sregex_iterator()));
-  const std::regex ref(name + R"(\[(\d+)\])");
-  std::set<int> used;
-  for (std::sregex_iterator it(withoutDecl.begin(), withoutDecl.end(), ref), e; it != e; ++it) used.insert(std::stoi((*it)[1]));
+  std::string body = s.source;
+  body.erase(at,decl.size());
+  const std::string prefix = name + "[";
+  struct Reference { size_t start, end; int reg; };
+  std::vector<Reference> refs;
+  std::bitset<256> used;
+  for (size_t pos = 0; (pos = body.find(prefix,pos)) != std::string::npos;) {
+    const size_t start = pos;
+    pos += prefix.size();
+    if (pos == body.size() || body[pos] < '0' || body[pos] > '9') continue;
+    unsigned reg = 0;
+    const char* finish = body.data() + body.size();
+    const auto parsed = std::from_chars(body.data()+pos,finish,reg);
+    if (parsed.ptr == finish || *parsed.ptr != ']') continue;
+    if (parsed.ec != std::errc{} || reg >= used.size()) {
+      s.ok = false; s.error = "constant index outside the Xenos register bank"; return;
+    }
+    pos = size_t(parsed.ptr-body.data())+1;
+    refs.push_back({start,pos,int(reg)});
+    used.set(reg);
+  }
   int literalsFrom = 256 - int(s.literals.size() / 4);
   auto literal = [&](int reg) {
     const float* v = &s.literals[size_t(reg - literalsFrom) * 4];
@@ -129,38 +145,43 @@ void CompactConstants(GuestShader& s) {
     for (size_t p = 0; (p = out.find("inf", p)) != std::string::npos; p += 6) out.replace(p, 3, "1e38");
     return out;
   };
-  std::string body = withoutDecl, out;
-  if (!s.relativeConstants) {
-    std::map<int, int> slot;
-    for (int r : used) if (r < literalsFrom) { int j = int(s.constMap.size()); slot[r] = j; s.constMap.push_back(uint16_t(r)); }
-    std::sregex_iterator it(body.begin(), body.end(), ref), e;
-    size_t last = 0;
-    for (; it != e; ++it) {
-      int r = std::stoi((*it)[1]);
-      out.append(body, last, size_t(it->position()) - last);
-      out += r >= literalsFrom ? literal(r) : name + "[" + std::to_string(slot[r]) + "]";
-      last = size_t(it->position() + it->length());
+  std::array<int,256> slot{};
+  int count;
+  if (s.relativeConstants) {
+    static const std::regex extra(R"(uniform\s+(?:\w+\s+)?(?:float|int|bool|vec[234]|ivec[234]|bvec[234]|mat[234]|sampler2D)\s+\w+\s*;)");
+    // Only relative addressing requires a budget for the other uniforms.
+    const auto extras = std::distance(std::sregex_iterator(body.begin(),body.end(),extra),std::sregex_iterator());
+    count = std::min(literalsFrom,kStageBudget-int(extras)-4);
+    for (int r=0;r<literalsFrom;++r) {
+      if (r>=count && used[r]) {
+        s.ok=false; s.error="constante " + std::to_string(r) + " acima do orçamento da Mali com índice relativo"; return;
+      }
     }
-    out.append(body, last, std::string::npos);
-    int count = std::max<int>(1, int(s.constMap.size()));
-    if (s.constMap.empty()) s.constMap.push_back(0);
-    out.insert(at, "uniform vec4 " + name + "[" + std::to_string(count) + "];");
+    for (int r=0;r<count;++r) s.constMap.push_back(uint16_t(r));
   } else {
-    int n = std::min(literalsFrom, kStageBudget - extras - 4);
-    for (int r : used) if (r >= n && r < literalsFrom) { s.ok = false; s.error = "constante " + std::to_string(r) + " acima do orçamento da Mali com índice relativo"; return; }
-    std::sregex_iterator it(body.begin(), body.end(), ref), e;
-    size_t last = 0;
-    for (; it != e; ++it) {
-      int r = std::stoi((*it)[1]);
-      out.append(body, last, size_t(it->position()) - last);
-      out += r >= literalsFrom ? literal(r) : it->str();
-      last = size_t(it->position() + it->length());
+    for (int r=0;r<literalsFrom;++r) if (used[r]) {
+      slot[r]=int(s.constMap.size());
+      s.constMap.push_back(uint16_t(r));
     }
-    out.append(body, last, std::string::npos);
-    out = std::regex_replace(out, std::regex(R"(nx_clamp_int\(([^,]+), 0, 255\))"), "nx_clamp_int($1, 0, " + std::to_string(n - 1) + ")");
-    for (int r = 0; r < n; ++r) s.constMap.push_back(uint16_t(r));
-    out.insert(at, "uniform vec4 " + name + "[" + std::to_string(n) + "];");
+    if (s.constMap.empty()) s.constMap.push_back(0);
+    count=int(s.constMap.size());
   }
+  std::string out;
+  out.reserve(body.size()+decl.size());
+  size_t last=0;
+  for (const auto& ref:refs) {
+    out.append(body,last,ref.start-last);
+    if (ref.reg>=literalsFrom) out+=literal(ref.reg);
+    else if (s.relativeConstants) out.append(body,ref.start,ref.end-ref.start);
+    else out+=prefix+std::to_string(slot[ref.reg])+"]";
+    last=ref.end;
+  }
+  out.append(body,last,std::string::npos);
+  if (s.relativeConstants) {
+    static const std::regex clamp(R"(nx_clamp_int\(([^,]+), 0, 255\))");
+    out=std::regex_replace(out,clamp,"nx_clamp_int($1, 0, " + std::to_string(count-1) + ")");
+  }
+  out.insert(at,"uniform vec4 " + prefix + std::to_string(count) + "];");
   s.source = out;
 }
 
@@ -189,8 +210,17 @@ const GuestShader* Load(uint32_t device, VirtualReader read, bool pixel) {
   uint64_t tag = 0;
   std::memcpy(&tag, code + offset, 8);
   FastKey fk{object, decl, ucode, strides, upperStrides, tag};
+  // Consecutive terrain and shadow draws commonly use the same two shaders.
+  // Translated shaders live for the process; mutable maps remain under the lock.
+  struct Recent { FastKey binding{}; const GuestShader* shader = nullptr; };
+  static thread_local Recent recent[2];
+  auto& last = recent[pixel ? 1 : 0];
+  if (last.shader && last.binding == fk) return last.shader;
   std::lock_guard lock(g_mutex);
-  if (auto it = g_fast.find(fk); it != g_fast.end()) return it->second;
+  if (auto it = g_fast.find(fk); it != g_fast.end()) {
+    last = {fk,it->second};
+    return last.shader;
+  }
 
   std::vector<uint32_t> words(size / 4);
   for (size_t i = 0; i < words.size(); ++i) words[i] = BE32(code + offset + 4 * i);
@@ -200,6 +230,9 @@ const GuestShader* Load(uint32_t device, VirtualReader read, bool pixel) {
   for (uint32_t i = 0; i < offset / 4; ++i) key = (key ^ BE32(code + 4 * i)) * 1099511628211ull;  // literais
   auto& slot = g_byKey[key];
   if (!slot) {
+    static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = timeShaders ? Clock::now() : Clock::time_point{};
     auto s = std::make_unique<GuestShader>();
     s->pixel = pixel;
     s->key = key;
@@ -229,10 +262,15 @@ const GuestShader* Load(uint32_t device, VirtualReader read, bool pixel) {
       std::snprintf(name, sizeof name, "/%016llX_%s.glsl", (unsigned long long)key, pixel ? "ps" : "vs");
       std::ofstream(g_dumpDir + name) << s->source;
     }
+    if (timeShaders) {
+      const double ms = std::chrono::duration<double,std::milli>(Clock::now()-t0).count();
+      if (ms >= 10) std::fprintf(stderr,"[nier-shader-time] translate %016llx %.2f ms\n",(unsigned long long)key,ms);
+    }
     slot = std::move(s);
   }
   g_fast[fk] = slot.get();
-  return slot.get();
+  last = {fk, slot.get()};
+  return last.shader;
 #endif
 }
 }  // namespace

@@ -1,0 +1,110 @@
+#include "particle_math.h"
+#include <bit>
+
+using namespace nier::guest;
+using nier::particle::load;
+using nier::particle::store;
+using nier::particle::Vector;
+
+namespace {
+uint16_t keyTime(double tick) {
+    if (std::isnan(tick) || tick <= -0x1p63 || tick == 0x1p63)
+        return 0;
+    if (tick > 0x1p63)
+        return UINT16_MAX;
+    return uint16_t(int64_t(tick));
+}
+
+// Start at the previous key when possible. Keep the guest's distinct duplicate
+// key rules for forward and backward playback.
+uint64_t findKey(const uint8_t *base, uint32_t track, uint16_t hint, double tick) {
+    const uint32_t count = ld16(base, track), keys = track + 2;
+    const uint16_t time = keyTime(tick);
+    uint64_t index = hint;
+    if (index >= count) {
+        const int64_t last = int64_t(count) - 1;
+        const float end = ld16(base, keys + count * 2 - 2);
+        const float ratio = float(last) / end;
+        index = fctiwz(float(double(ratio) * tick));
+        if (int32_t(index) >= int32_t(count))
+            index = uint64_t(last);
+    }
+    uint32_t pos = keys + uint32_t(index) * 2;
+    if (time > ld16(base, pos)) {
+        for (++index, pos += 2; int32_t(index) < int32_t(count); ++index, pos += 2)
+            if (time < ld16(base, pos))
+                return index - 1;
+        return uint64_t(int64_t(count) - 1);
+    }
+    while (int32_t(index) >= 0) {
+        const uint16_t value = ld16(base, pos);
+        if (time >= value)
+            return index && ld16(base, pos - 2) == value ? index - 1 : index;
+        if (!index)
+            break;
+        --index;
+        pos -= 2;
+    }
+    return 0;
+}
+
+Vector rotationKey(const uint8_t *base, uint32_t addr, Vector scale, Vector bias) {
+    auto unpack = [&](unsigned lane) {
+        const int16_t component = int16_t(ld16(base, addr + 2 * lane));
+        return std::bit_cast<float>(std::bit_cast<int32_t>(3.f) + component);
+    };
+    const auto packed = simde_mm_set_ps(unpack(0), unpack(1), unpack(2), unpack(3));
+    return simde_mm_add_ps(simde_mm_mul_ps(packed, scale), bias);
+}
+} // namespace
+
+NIER_DECOMP(sub_8218D120) {
+    ctx.fpscr.disableFlushMode();
+    ctx.r3.u64 = findKey(base, ctx.r5.u32, ctx.r6.u16, ctx.f1.f64);
+}
+NIER_VERIFY_SPEC(sub_8218D120, 0x8218D120, "fixture=rotation_keys");
+
+// Decode a signed 16-bit rotation key and interpolate toward the same
+// hemisphere of the following quaternion. The return value is the key hint
+// for the next animation update.
+NIER_DECOMP(sub_8218D330) {
+    const uint32_t clip = ctx.r3.u32, dest = ctx.r4.u32;
+    const uint32_t table = clip + ld32(base, clip + 148);
+    const uint32_t relative = ld32(base, table + 4 * ctx.r5.u32), track = table + relative;
+    if (!relative || !track) {
+        ctx.r3.s64 = -1;
+        return;
+    }
+    ctx.fpscr.disableFlushMode();
+    const uint32_t index = uint32_t(findKey(base, track, ctx.r7.u16, ctx.f1.f64));
+    const uint32_t data = track + ((2u * (ld16(base, track) + 2)) & 0x1fffcu) + 8 * index;
+    const auto scale = load(base, 0x82018310), bias = load(base, 0x82018320);
+    ctx.fpscr.enableFlushMode();
+    const auto first = rotationKey(base, data, scale, bias);
+    store(base, dest, first);
+    const uint32_t time = track + 2 * (index + 1);
+    const float start = ld16(base, time), end = ld16(base, time + 2);
+    const int last = int(ld16(base, clip + 4)) - 1;
+    if (start < float(last) && start != end) {
+        ctx.fpscr.disableFlushMode();
+        const float t = float(ctx.f1.f64 - double(start)) / (end - start);
+        if (t > ldf(base, 0x8200edf0)) {
+            ctx.fpscr.enableFlushMode();
+            auto second = rotationKey(base, data + 8, scale, bias);
+            if (simde_mm_cvtss_f32(simde_mm_dp_ps(first, second, 0xff)) < 0.f)
+                second = simde_mm_xor_ps(second, simde_mm_set1_ps(-0.f));
+            const auto q =
+                simde_mm_add_ps(simde_mm_mul_ps(simde_mm_sub_ps(second, first), simde_mm_set1_ps(t)), first);
+            const auto sq = simde_mm_dp_ps(q, q, 0xff);
+            auto inv = simde_mm_div_ps(simde_mm_set1_ps(1.f), simde_mm_sqrt_ps(sq));
+            const auto half = simde_mm_set1_ps(.5f);
+            const auto correction =
+                simde_mm_sub_ps(half, simde_mm_mul_ps(simde_mm_mul_ps(sq, half), simde_mm_mul_ps(inv, inv)));
+            inv = simde_mm_andnot_ps(simde_mm_cmpeq_ps(sq, simde_mm_setzero_ps()),
+                                     simde_mm_add_ps(inv, simde_mm_mul_ps(inv, correction)));
+            store(base, dest, simde_mm_mul_ps(q, inv));
+        }
+    }
+    ctx.r3.u64 = uint16_t(index);
+}
+NIER_VERIFY_SPEC(sub_8218D330, 0x8218D330, "fixture=rotation_keys nan=payload");

@@ -15,7 +15,11 @@
 #include <sys/mman.h>
 #include <sys/time.h>
 #include <time.h>
+#ifdef __aarch64__
+#include <cfenv>
+#else
 #include <xmmintrin.h>
+#endif
 #include <unistd.h>
 #include <algorithm>
 #include <cinttypes>
@@ -171,7 +175,12 @@ State run(PPCFunc* fn, const PPCContext& in, const std::vector<uint8_t>& s,
   ctx = in;
   // Código do guest pode destravar exceções de ponto flutuante no MXCSR (fpscr); restaurar
   // depois, senão a próxima divisão do próprio comparador levanta SIGFPE desarmado.
+#ifdef __aarch64__
+  std::fenv_t savedFp{};
+  std::fegetenv(&savedFp);
+#else
   const unsigned csr = _mm_getcsr();
+#endif
   g_armed = 1;
   struct itimerval tv{}; tv.it_value.tv_usec = 100000;   // 100 ms
   setitimer(ITIMER_REAL, &tv, nullptr);
@@ -184,7 +193,11 @@ State run(PPCFunc* fn, const PPCContext& in, const std::vector<uint8_t>& s,
     out.faulted = true; out.fault = g_fault_addr - (uintptr_t)g_base;
   }
   g_armed = 0;
+#ifdef __aarch64__
+  std::fesetenv(&savedFp);
+#else
   _mm_setcsr(csr);
+#endif
   struct itimerval off{}; setitimer(ITIMER_REAL, &off, nullptr);
   out.ctx = ctx;
   out.calls = g_calls;
@@ -517,6 +530,58 @@ int main(int argc, char** argv) {
         if (i % 4 == 1) in.r3.u64 = in.r4.u32;
         if (i % 4 == 2) in.r3.u64 = in.r5.u32 + 16;
         if (i % 4 == 3) in.r4.u64 = in.r5.u32;
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "rotation_keys") {
+        const uint32_t clip=0x5000, table=0x5400, track=0x6000;
+        auto put32=[&](uint32_t off,uint32_t v){v=__builtin_bswap32(v);std::memcpy(s.data()+off,&v,4);};
+        auto put16=[&](uint32_t off,uint16_t v){v=__builtin_bswap16(v);std::memcpy(s.data()+off,&v,2);};
+        const unsigned chan=rng()%8, n=2+rng()%32;
+        in.r3.u64=kScratch+clip; in.r4.u64=kScratch+0x8000+rng()%16;
+        in.r5.u64=chan; in.r7.u64=i%2?rng()%n:0xffff;
+        put32(clip+148,table-clip); put32(table+4*chan,i%17 ? track-table : 0);
+        put16(track,n);
+        unsigned time=0;
+        for(unsigned j=0;j<n;++j) {
+          put16(track+2+2*j,time);
+          if(j+1<n) time+=i%9 ? 1+rng()%15 : rng()%2;
+        }
+        put16(clip+4,time+1);
+        in.f1.f64=i%7 ? double(rng()%(64*(time+1)))/64. : time;
+        if (e.addr==0x8218d120) {
+          in.r5.u64=kScratch+track; in.r6.u64=in.r7.u64;
+          if (i%11==0) { in.r6.u64=0; in.f1.f64=-1.25; }
+          if (i%17==0) { in.r6.u64=0; in.f1.f64=std::numeric_limits<double>::quiet_NaN(); }
+          if (i%23==0) in.f1.f64=time+12.5;
+        }
+      }
+      if (spec.count("fixture") && spec["fixture"].kind == "biquad_channels") {
+        const uint32_t effect=0x5000, channels=0x7000;
+        auto put = [&](uint32_t off,uint32_t word) {
+          word=__builtin_bswap32(word); std::memcpy(s.data()+off,&word,4);
+        };
+        const unsigned count=rng()%9;
+        in.r3.u64=kScratch+effect; in.r4.u64=kScratch+channels;
+        put(effect+8,kScratch+0x9000); put(0x9000,i%3?kScratch:0);
+        put(effect+1216,i%17 ? 0x3f800000 : 0); put(effect+1220,i%19 ? 0x3f800000 : 0);
+        put(channels+68,count); put(channels+64,i%7 ? count : rng()%(count+1));
+        put(channels+72,i%9 ? rng()%260 : 0);
+        for(unsigned ch=0;ch<count;++ch) {
+          const uint32_t buffer=0x10000+2048*ch+(i%31==0 ? 1 : 0);
+          put(channels+4*ch,kScratch+buffer);
+          s[channels+80+ch]=rng()%3;
+          // Exercise stable filters and real signed samples, including unaligned
+          // data. The remaining aligned blocks keep the exceptional bit patterns.
+          if (i%8 || i%31==0) {
+            auto real = [&](uint32_t addr,float value) {
+              uint32_t word; std::memcpy(&word,&value,4); put(addr,word);
+            };
+            const uint32_t section=effect+112+148*ch;
+            for (int off : {-76,-64,-60,-32,-28,0,4,8,36,40})
+              real(section+off,float(int(rng()%201)-100)/256.f);
+            for (unsigned j=0;j<260;++j)
+              real(buffer+4*j,float(int(rng()%32769)-16384)/16384.f);
+          }
+        }
       }
       if (spec.count("fixture") && spec["fixture"].kind == "audio_ring") {
         const uint32_t ring = 0x5000, data = 0x8000, span = 0xa000;

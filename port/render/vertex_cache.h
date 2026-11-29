@@ -10,6 +10,7 @@
 #include <cstring>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 namespace nier::render::buffers {
 // Palavra de 32 bits como a GPU a vê, com o endian da fetch constant (0 nenhum, 1 8in16, 2 8in32, 3 16in32).
@@ -97,6 +98,11 @@ inline Layout NativeLayout(const VertexInput& in, bool half) {
     default: return l;
   }
 }
+struct BoneData;
+struct Bounds {
+  float lo[3]{}, hi[3]{};
+  bool ready = false, valid = false;
+};
 struct Payload {
   uint64_t serial = 0, sample = 0;
   mutable std::atomic<bool> cacheable{false}; // promotion metadata; bytes stay immutable
@@ -104,8 +110,21 @@ struct Payload {
   uint32_t endian = 0, count = 0;
   Layout layout;
   std::vector<uint8_t> raw, bytes;
+  mutable std::once_flag floatOnce;
+  mutable std::shared_ptr<const std::vector<float>> floats;
+  mutable std::shared_ptr<BoneData> boneData;  // render thread only
+  mutable Bounds bounds;  // computed and read exclusively on the render thread
 };
 using Ref = std::shared_ptr<const Payload>;
+struct BoneData {
+  bool rangeReady = false;
+  int minimum = 0, maximum = 0;
+  std::vector<int> bones;
+  std::array<uint8_t,256> slotOf{};
+  Ref payload;  // remapped indices; never points back to the source
+  uint64_t weightSerial = 0;
+  std::vector<uint16_t> weighted;
+};
 struct Key {
   uint64_t address, descriptor;
   uint32_t stride, count, element;
@@ -120,7 +139,12 @@ struct KeyHash {
 // Sample complete elements at up to 16 evenly spaced vertices/indices.
 // Requested fast path: no full-buffer hash or memcmp on a cache hit.
 // Mutations outside these samples are not detected (UI bypasses this cache).
-inline uint64_t Sample(const uint8_t* p, uint32_t stride, uint32_t count, uint32_t element) {
+// Specialize the common element widths so even two-byte index samples and
+// strided vertex copies use fixed-size loads/stores. Keep the same sample
+// positions and hash as the generic path for uncommon layouts.
+template<unsigned Width = 0>
+inline uint64_t SampleWidth(const uint8_t* p, uint32_t stride, uint32_t count, uint32_t element) {
+  if constexpr (Width != 0) element = Width;
   uint64_t h = 0xcbf29ce484222325ull;
   const uint32_t n = std::min(16u, count);
   for (uint32_t i = 0; i < n; ++i) {
@@ -140,9 +164,34 @@ inline uint64_t Sample(const uint8_t* p, uint32_t stride, uint32_t count, uint32
   }
   return h;
 }
+
+inline uint64_t Sample(const uint8_t* p, uint32_t stride, uint32_t count, uint32_t element) {
+  switch (element) {
+    case 2: return SampleWidth<2>(p, stride, count, element);
+    case 4: return SampleWidth<4>(p, stride, count, element);
+    case 8: return SampleWidth<8>(p, stride, count, element);
+    case 12: return SampleWidth<12>(p, stride, count, element);
+    case 16: return SampleWidth<16>(p, stride, count, element);
+    default: return SampleWidth(p, stride, count, element);
+  }
+}
+
+template<unsigned Width>
+inline void CopyStrided(uint8_t* dst, const uint8_t* src, uint32_t count, uint32_t stride) {
+  for (uint32_t i = 0; i < count; ++i, dst += Width, src += stride)
+    std::memcpy(dst, src, Width);
+}
 class Cache {
   struct Entry { Ref data; std::list<Key>::iterator age; uint64_t lastFrame; unsigned stableFrames; };
-  std::unordered_map<Key, Entry, KeyHash> entries_;
+  using Entries = std::unordered_map<Key, Entry, KeyHash>;
+  Entries entries_;
+  // Unordered-map nodes remain stable across rehash. The recording thread
+  // invalidates a hint before erasing its node, including budget eviction.
+  std::array<Entries::value_type*, 2048> recent_{};
+  static size_t RecentSlot(const Key& key) {
+    uint64_t h = KeyHash{}(key);
+    return ((h ^ (h >> 32)) * 0x9e3779b97f4a7c15ull) >> 53;
+  }
   std::list<Key> age_;
   size_t bytes_ = 0, limit_;
   uint64_t serial_ = 0;
@@ -150,39 +199,59 @@ class Cache {
   std::atomic<uint64_t> hits{0}, misses{0}, converted{0}, missChanged{0}, missNewKey{0};
   explicit Cache(size_t limit = 64u << 20) : limit_(limit) {}
   size_t resident_bytes() const { return bytes_; } // recording thread only
-  void Clear() { entries_.clear(); age_.clear(); bytes_ = 0; }
-  template<class Build> Ref Get(const Key& key, const uint8_t* source, uint64_t frame, Build build) {
-    uint64_t sample = Sample(source, key.stride, key.count, key.element);
-    auto it = entries_.find(key);
-    if (it != entries_.end()) {
-      const auto& old = it->second.data;
+  void Clear() { recent_.fill(nullptr); entries_.clear(); age_.clear(); bytes_ = 0; }
+  template<class Build> Ref Get(const Key& key, const uint8_t* source, uint64_t frame, Build build, uint64_t revision = 0) {
+    const uint64_t sample = revision ? revision : Sample(source, key.stride, key.count, key.element);
+    auto& hint = recent_[RecentSlot(key)];
+    if (!hint || !(hint->first == key)) {
+      auto it = entries_.find(key);
+      hint = it == entries_.end() ? nullptr : &*it;
+    }
+    if (hint) {
+      auto& entry = hint->second;
+      const auto& old = entry.data;
       if (old->sample == sample) {
-        if (it->second.lastFrame != frame) {
-          it->second.lastFrame = frame;
-          if (++it->second.stableFrames >= 2) old->cacheable.store(true, std::memory_order_relaxed);
+        if (entry.stableFrames < 2 && entry.lastFrame != frame) {
+          entry.lastFrame = frame;
+          if (++entry.stableFrames == 2) old->cacheable.store(true, std::memory_order_relaxed);
         }
-        age_.splice(age_.end(), age_, it->second.age); ++hits; return old;
+        age_.splice(age_.end(), age_, entry.age);
+        hits.fetch_add(1, std::memory_order_relaxed);
+        return old;
       }
       bytes_ -= old->raw.size() + old->bytes.size();
-      age_.erase(it->second.age); entries_.erase(it);
+      age_.erase(entry.age);
+      hint = nullptr;
+      entries_.erase(key);
       ++missChanged;
     } else ++missNewKey;
     auto data = std::make_shared<Payload>();
     data->serial = ++serial_; data->sample = sample;
     data->raw.resize(size_t(key.count) * key.element);
     if (key.stride == key.element) std::memcpy(data->raw.data(), source, data->raw.size());
-    else for (uint32_t i = 0; i < key.count; ++i)
-      std::memcpy(data->raw.data() + size_t(i) * key.element, source + size_t(i) * key.stride, key.element);
+    else switch (key.element) {
+      case 4: CopyStrided<4>(data->raw.data(), source, key.count, key.stride); break;
+      case 8: CopyStrided<8>(data->raw.data(), source, key.count, key.stride); break;
+      case 12: CopyStrided<12>(data->raw.data(), source, key.count, key.stride); break;
+      case 16: CopyStrided<16>(data->raw.data(), source, key.count, key.stride); break;
+      default:
+        for (uint32_t i = 0; i < key.count; ++i)
+          std::memcpy(data->raw.data() + size_t(i) * key.element, source + size_t(i) * key.stride, key.element);
+    }
     if (!build(*data)) return {};
     ++misses; converted += data->bytes.size();
     size_t cost = data->raw.size() + data->bytes.size();
     while (!age_.empty() && (bytes_ + cost > limit_ || entries_.size() >= 4096)) {
       auto victim = entries_.find(age_.front());
       bytes_ -= victim->second.data->raw.size() + victim->second.data->bytes.size();
+      auto& victimHint = recent_[RecentSlot(victim->first)];
+      if (victimHint == &*victim) victimHint = nullptr;
       entries_.erase(victim); age_.pop_front();
     }
     if (cost <= limit_) {
-      age_.push_back(key); entries_.emplace(key, Entry{data, std::prev(age_.end()), frame, 1}); bytes_ += cost;
+      age_.push_back(key);
+      hint = &*entries_.emplace(key, Entry{data, std::prev(age_.end()), frame, 1}).first;
+      bytes_ += cost;
     }
     return data; // outstanding frames keep evicted snapshots alive
   }
@@ -208,10 +277,12 @@ class Cache {
       return ConvertInput(p.input, p.raw.data(), endian, 0, count, reinterpret_cast<float*>(p.bytes.data()));
     });
   }
-  Ref Indices(uint64_t address, const uint16_t* src, uint32_t count, uint64_t frame = 0) {
-    return Get({address, ~0ull, 2, count, 2}, reinterpret_cast<const uint8_t*>(src), frame, [&](Payload& p) {
+  Ref Indices(uint64_t address, const uint16_t* src, uint32_t count, uint64_t frame = 0, uint64_t revision = 0) {
+    // A nonzero revision belongs to a byte-for-byte validated triangulation.
+    // A different namespace keeps sampled and validated entries distinct.
+    return Get({address, revision ? ~1ull : ~0ull, 2, count, 2}, reinterpret_cast<const uint8_t*>(src), frame, [&](Payload& p) {
       p.bytes = p.raw; p.count = count; p.layout = {GL_UNSIGNED_SHORT, 1, 2, false}; return true;
-    });
+    }, revision);
   }
 };
 } // namespace nier::render::buffers

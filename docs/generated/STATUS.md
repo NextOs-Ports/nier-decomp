@@ -8,8 +8,8 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Cobertura cumulativa | Funções | Bytes | Porcentagem |
 | --- | ---: | ---: | ---: |
 | Código traduzido ou reconstruído | 22441 | 5372176 | 100.00% |
-| Fonte reconstruída | 3248 | 181996 | 3.39% |
-| Decompilação verificada | 3230 | 179268 | 3.34% |
+| Fonte reconstruída | 3251 | 183484 | 3.42% |
+| Decompilação verificada | 3233 | 180756 | 3.36% |
 
 ## Marcos
 
@@ -25,6 +25,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Áudio, controles, transições e saves | pending | — |
 | Aquário Vulkan, entrada na vila e controle após o diálogo | done | [registro](../../evidence/vila-vulkan-20261128.md) |
 | Cores, materiais e movimento na vila em Vulkan | done | [registro](../../evidence/vila-cor-fps-20261128.md) |
+| Som, cenário distante e tempos de quadro na vila do Aquário | done | [registro](../../evidence/som-fps-vila-20261128.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

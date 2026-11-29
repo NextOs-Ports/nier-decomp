@@ -8,12 +8,12 @@
 #include <nier/decomp.h>
 #include <cmath>
 using namespace nier::guest;
-DECLARE_REX_FUNC(sub_824F5E40);
 
 namespace {
 inline double rf(double v) { return static_cast<double>(static_cast<float>(v)); }
-inline double fmadds(double a, double b, double c) { return rf(std::fma(a, b, c)); }
-inline double fnmsubs(double a, double b, double c) { return rf(-std::fma(a, b, -c)); }   // -(a*b - c)
+// Both factors come from single-precision operations. Their product is exact in binary64.
+inline double fmadds(double a, double b, double c) { return rf(a * b + c); }
+inline double fnmsubs(double a, double b, double c) { return rf(-(a * b - c)); }   // -(a*b - c)
 }
 
 // sub_824F5E40 (172 bytes) — um passo do filtro comb com realimentação (reverb):
@@ -21,11 +21,10 @@ inline double fnmsubs(double a, double b, double c) { return rf(-std::fma(a, b, 
 // passa-baixas (+152/+156, coeficientes +116/+120/+124) e do passa-tudo de 2ª ordem
 // (+84/+88, coeficientes +52/+56), escreve ganho*(saída) + entrada (f1) na posição atual.
 // Devolve em f1 a amostra atrasada lida (efeito colateral do original).
-NIER_DECOMP(sub_824F5E40) {
-  const uint32_t s = ctx.r3.u32;
+namespace {
+inline double combStep(uint8_t* base, uint32_t s, double input) {
   const uint32_t index = ld32(base, s + 16), mask = ld32(base, s + 20), ring = ld32(base, s + 4);
   const uint32_t read_pos = ((index - ld32(base, s + 12)) + 1) & mask;
-  const double input = ctx.f1.f64;
   const double lp_prev2 = ldf(base, s + 156), lp_prev1 = ldf(base, s + 152);
   const double lp_b0 = ldf(base, s + 116), lp_b1 = ldf(base, s + 120), lp_b2 = ldf(base, s + 124);
   const double ap_prev1 = ldf(base, s + 88), ap_prev0 = ldf(base, s + 84);
@@ -45,7 +44,12 @@ NIER_DECOMP(sub_824F5E40) {
   const uint32_t write_pos = (index + 1) & mask;
   st32(base, s + 16, write_pos);
   stf(base, ring + write_pos * 4, static_cast<float>(rf(scaled + input)));
-  ctx.f1.f64 = delayed;
+  return delayed;
+}
+}
+
+NIER_DECOMP(sub_824F5E40) {
+  ctx.f1.f64 = combStep(base, ctx.r3.u32, ctx.f1.f64);
 }
 NIER_VERIFY_SPEC(sub_824F5E40, 0x824F5E40, "r3=ptr @r3.4=ptr @r3.12=range:0..1023 @r3.20=range:0..1023 f1=f32 nan=payload");
 
@@ -59,7 +63,7 @@ inline Ring ring(const uint8_t* base, uint32_t at) {   // +0 buf, +8 delay, +12 
   return {ld32(base, at + 4), ld32(base, at + 12), ld32(base, at + 16), ld32(base, at + 20)};
 }
 inline double mul(double a, double b) { return rf(a * b); }
-inline double fmsubs(double a, double b, double c) { return rf(std::fma(a, b, -c)); }   // a*b - c
+inline double fmsubs(double a, double b, double c) { return rf(a * b - c); }   // a*b - c
 constexpr uint32_t kPreGain = 0x8276F8B8;
 constexpr uint32_t kMixA = 0x820216F8;
 constexpr uint32_t kMixB = 0x8200EE60;
@@ -125,12 +129,8 @@ NIER_DECOMP(sub_824F5EF0) {
   const double comb_in = fmsubs(g5, d5, mul(k5, x4));
   // nove combs em paralelo, mesma entrada; cada um devolve a amostra atrasada lida
   double tap[9];
-  for (int k = 0; k < 9; ++k) {
-    ctx.r3.u64 = st + 28 + 180 * k;
-    ctx.f1.f64 = comb_in;
-    sub_824F5E40(ctx, base);
-    tap[k] = ctx.f1.f64;
-  }
+  for (int k = 0; k < 9; ++k)
+    tap[k] = combStep(base, st + 28 + 180 * k, comb_in);
   const double t0 = tap[0], t1 = tap[1], t2 = tap[2], t3 = tap[3], t4 = tap[4], t5 = tap[5], t6 = tap[6], t7 = tap[7], t8 = tap[8];
   const double mA = ldf(base, kMixA), mB = ldf(base, kMixB), mC = ldf(base, kMixC), mD = ldf(base, kMixD);
   const double mE = ldf(base, kMixE), mF = ldf(base, kMixF), mG = ldf(base, kMixG), mH = ldf(base, kMixH);

@@ -45,7 +45,25 @@ if(NIER_RENDER_VULKAN)
   target_include_directories(nier_nxgl PRIVATE ${NIER_VMA_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}/vk/third_party/glslang)
   set_target_properties(nier_nxgl PROPERTIES POSITION_INDEPENDENT_CODE ON)
   find_package(Threads REQUIRED)
-  target_link_libraries(nier_nxgl PUBLIC ${NIER_VULKAN} "-Wl,--start-group" ${_glslang_libs} "-Wl,--end-group" Threads::Threads)
+  set(_vulkan_link "${NIER_VULKAN}")
+  if(NIER_THINLTO AND CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Some firmware loaders expose unversioned Vulkan entry points under ELF
+    # version index zero. lld can use LLVM's link-only interface for that same
+    # loader. The executable still loads its firmware SONAME at runtime.
+    get_filename_component(_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(NIER_LLVM_IFS llvm-ifs HINTS "${_compiler_bin}" NO_CMAKE_FIND_ROOT_PATH)
+    if(NIER_LLVM_IFS)
+      set(_interface_dir "${CMAKE_CURRENT_BINARY_DIR}/link-interfaces")
+      set(_vulkan_link "${_interface_dir}/libvulkan.so")
+      add_custom_command(OUTPUT "${_vulkan_link}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_interface_dir}"
+        COMMAND "${NIER_LLVM_IFS}" --input-format=ELF "--output-elf=${_vulkan_link}" "${NIER_VULKAN}"
+        DEPENDS "${NIER_VULKAN}" VERBATIM)
+      add_custom_target(nier_vulkan_interface DEPENDS "${_vulkan_link}")
+      add_dependencies(nier_nxgl nier_vulkan_interface)
+    endif()
+  endif()
+  target_link_libraries(nier_nxgl PUBLIC ${_vulkan_link} "-Wl,--start-group" ${_glslang_libs} "-Wl,--end-group" Threads::Threads)
   target_compile_definitions(nier_render_deps INTERFACE NIER_RENDER_VULKAN)
   target_link_libraries(nier_render_deps INTERFACE SDL3::SDL3 nier_nxgl)
 else()
@@ -113,6 +131,17 @@ target_link_libraries(nier_resolve_alpha_test PRIVATE nier_render_deps)
 
 add_executable(nier_texture_gamma_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/texture_gamma_test.cpp)
 target_link_libraries(nier_texture_gamma_test PRIVATE nier_render_deps)
+
+if(NIER_RENDER_VULKAN AND UNIX)
+  add_executable(nier_pipeline_cache_file_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/pipeline_cache_file_test.cpp)
+  target_link_libraries(nier_pipeline_cache_file_test PRIVATE Threads::Threads)
+endif()
+add_executable(nier_mesh_cache_lifetime_test EXCLUDE_FROM_ALL
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/mesh_cache_lifetime_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/shader_runtime.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_input.cpp)
+target_link_libraries(nier_mesh_cache_lifetime_test PRIVATE nier_render_deps)
+add_executable(nier_cluster_visibility_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/cluster_visibility_test.cpp)
 
 add_executable(nier_constant_lod_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/constant_lod_test.cpp)
 add_executable(nier_constant_lod_gpu_test EXCLUDE_FROM_ALL

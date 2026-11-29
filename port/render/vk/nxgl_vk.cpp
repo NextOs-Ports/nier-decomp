@@ -2,6 +2,10 @@
 #include "../xenos_texture.h"
 // nxgl: GLES2 (subconjunto do renderizador do NieR) sobre Vulkan. Ver nxgl_vk.h.
 #include "nxgl_vk.h"
+#include "pipeline_cache_file.h"
+#include <optional>
+#include <cstddef>
+#include <string_view>
 
 #include "essl_vk.h"
 #include "nxgl_display.h"
@@ -185,7 +189,10 @@ struct GTex {
 
 struct GFbo { GLuint color = 0; GLint colorLevel = 0; GLuint depth = 0; bool depthRb = false; };
 
-struct GShader { GLenum type = 0; std::string src; bool ok = false; std::string log; };
+struct GShader {
+  GLenum type = 0; std::string src; bool ok = false; std::string log;
+  std::optional<nier::render::vk::Converted> prepared;
+};
 
 struct UniformRef { uint8_t stage; uint32_t offset; uint32_t count; uint32_t comps; bool isInt; };
 struct LocEntry { std::string name; std::vector<UniformRef> refs; int samplerIdx = -1; uint32_t arraySize = 1; GLenum type = GL_FLOAT_VEC4; };
@@ -279,7 +286,17 @@ struct Pass {
 // caches
 std::unordered_map<uint64_t, VkRenderPass> g_renderPasses;
 std::unordered_map<uint64_t, VkFramebuffer> g_framebuffers;
-std::unordered_map<std::string, VkPipeline> g_pipelines;
+std::string_view PipelineBytes(const PipeKey& key) {
+  const size_t used = offsetof(PipeKey, attr) + key.nattr * sizeof(key.attr[0]);
+  return {reinterpret_cast<const char*>(&key), used};
+}
+struct PipelineHash {
+  size_t operator()(const PipeKey& key) const { return std::hash<std::string_view>{}(PipelineBytes(key)); }
+};
+struct PipelineEqual {
+  bool operator()(const PipeKey& a, const PipeKey& b) const { return PipelineBytes(a) == PipelineBytes(b); }
+};
+std::unordered_map<PipeKey, VkPipeline, PipelineHash, PipelineEqual> g_pipelines;
 std::unordered_map<uint64_t, VkDescriptorSetLayout> g_texLayouts;
 std::unordered_map<uint64_t, VkSampler> g_samplers;
 VkDescriptorSetLayout g_uboLayout = VK_NULL_HANDLE;
@@ -627,8 +644,7 @@ uint32_t AttribBytes(const Attrib& a) {
 
 
 VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
-  std::string k(reinterpret_cast<const char*>(&key), sizeof key);
-  auto it = g_pipelines.find(k);
+  auto it = g_pipelines.find(key);
   if (it != g_pipelines.end()) return it->second;
   VkPipelineShaderStageCreateInfo st[2]{};
   for (int s = 0; s < 2; ++s) {
@@ -677,9 +693,15 @@ VkPipeline GetPipeline(GProg& p, const PipeKey& key) {
   ci.layout = p.layout;
   ci.renderPass = GetRenderPass(key.color, key.depth, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
   VkPipeline pipe = VK_NULL_HANDLE;
+  static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
+  const auto start = timeShaders ? Clock::now() : Clock::time_point{};
   VKCHECK(vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, nullptr, &pipe));
+  if (timeShaders) {
+    const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    if (ms>=10) std::fprintf(stderr,"[nier-shader-time] pipeline %u %.2f ms\n",key.prog,ms);
+  }
   ++g_stats.pipelinesCreated;
-  g_pipelines[k] = pipe;
+  g_pipelines.emplace(key,pipe);
   return pipe;
 }
 
@@ -933,13 +955,14 @@ void ResetSlot(Slot& s) {
   vkUpdateDescriptorSets(V.dev, 2, w, 0, nullptr);
 }
 
+nxgl::PipelineCacheFile g_pipelineFile;
 void SavePipelineCache() {
   const char* pc = std::getenv("NXGL_PIPELINE_CACHE");
   if (!pc || !V.pcache) return;
   size_t n = 0; if (vkGetPipelineCacheData(V.dev, V.pcache, &n, nullptr) != VK_SUCCESS || !n) return;
   std::vector<uint8_t> d(n); if (vkGetPipelineCacheData(V.dev, V.pcache, &n, d.data()) != VK_SUCCESS) return;
-  std::string tmp = std::string(pc) + ".tmp";
-  if (FILE* f = std::fopen(tmp.c_str(), "wb")) { std::fwrite(d.data(), 1, n, f); std::fclose(f); std::rename(tmp.c_str(), pc); }
+  d.resize(n);
+  g_pipelineFile.submit(std::move(d));
 }
 
 void EndFrame() {
@@ -1067,9 +1090,12 @@ void FlushPass() {
     for (const Op& o : P.ops) if (o.draw ? o.d.key.depthTest : (o.c.n == 2 || o.c.att[0].aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT)) { uses = true; break; }
     if (!uses && color) { depth = nullptr; ++g_stats.depthElided; }
   }
+  const DrawOp* previousPipeline = nullptr;
   for (Op& o : P.ops) if (o.draw) {
     if (!depth) o.d.key.depth = VK_FORMAT_UNDEFINED;
-    o.d.pipe = GetPipeline(*o.d.prog, o.d.key);
+    o.d.pipe = previousPipeline && PipelineEqual{}(previousPipeline->key,o.d.key)
+             ? previousPipeline->pipe : GetPipeline(*o.d.prog,o.d.key);
+    previousPipeline = &o.d;
   }
   // Primeiro desenho do passe cobre o alvo inteiro, opaco (sem mistura, máscara cheia, sem teste de profundidade,
   // viewport e tesoura do alvo todo, quad/triângulo de tela): o conteúdo antigo não precisa ser carregado da memória.
@@ -1381,6 +1407,15 @@ void WriteUniform(GLint location, const float* f, const int* iv, uint32_t comps,
   if (iv && count == 1 && e.name == "alphaFunc") p.alphaFunc = uint8_t(iv[0] >= 0 && iv[0] <= 7 ? iv[0] : 8);
   for (const auto& r : e.refs) {
     auto& ubo = p.ubo[r.stage];
+    if (f && !r.isInt && comps == 4 && r.comps == 4 && elem < r.count) {
+      const size_t at = r.offset + size_t(elem) * 16;
+      const size_t bytes = size_t(std::min(count, r.count - elem)) * 16;
+      if (at <= ubo.size() && bytes <= ubo.size() - at) {
+        if (bytes) std::memcpy(ubo.data() + at, f, bytes);
+        p.dirty[r.stage] = true;
+        continue;
+      }
+    }
     for (uint32_t k = 0; k < count && elem + k < r.count; ++k) {
       uint32_t at = r.offset + (elem + k) * 16;
       if (r.count == 1) at = r.offset;
@@ -1468,8 +1503,10 @@ void InitDevice() {
       if (n > 32) { cacheData.resize(size_t(n)); if (std::fread(cacheData.data(), 1, size_t(n), f) != size_t(n)) cacheData.clear(); } std::fclose(f); }
     pci.initialDataSize = cacheData.size(); pci.pInitialData = cacheData.empty() ? nullptr : cacheData.data();
   }
-  if (vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache) != VK_SUCCESS) { pci.initialDataSize = 0; pci.pInitialData = nullptr; VKCHECK(vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache)); }
+  if (vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache) != VK_SUCCESS) { cacheData.clear(); pci.initialDataSize = 0; pci.pInitialData = nullptr; VKCHECK(vkCreatePipelineCache(V.dev, &pci, nullptr, &V.pcache)); }
   if (!cacheData.empty()) std::fprintf(stderr, "[nxgl] cache de pipelines carregado (%zu KB)\n", cacheData.size() / 1024);
+  if (const char* path = std::getenv("NXGL_PIPELINE_CACHE"))
+    g_pipelineFile.start(path, std::move(cacheData));
   V.depthFormat = PickDepthFormat();
   V.depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT;
   if (V.depthFormat == VK_FORMAT_D24_UNORM_S8_UINT) V.depthAspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -1853,7 +1890,7 @@ void nxglColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { S.color
 void nxglCompileShader(GLuint shader) {
   auto& s = g_shaders[shader];
   auto c = nier::render::vk::ConvertEssl(s.src, s.type == GL_VERTEX_SHADER ? nier::render::vk::Stage::Vertex : nier::render::vk::Stage::Fragment);
-  s.ok = c.ok; s.log = c.error;  // a compilação de verdade (SPIR-V) é no link, já com as posições de atributo
+  s.ok = c.ok; s.log = c.error; s.prepared = std::move(c);  // a compilação de verdade (SPIR-V) é no link, já com as posições de atributo
 }
 
 void nxglCopyTexSubImage2D(GLenum, GLint level, GLint xoff, GLint yoff, GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -2023,7 +2060,15 @@ void nxglLinkProgram(GLuint program) {
   auto vsIt = g_shaders.find(p.vs), fsIt = g_shaders.find(p.fs);
   if (vsIt == g_shaders.end() || fsIt == g_shaders.end()) { p.log = "sem VS/PS"; return; }
   using nier::render::vk::ConvertEssl; using nier::render::vk::Stage;
-  auto cv = ConvertEssl(vsIt->second.src, Stage::Vertex), cf = ConvertEssl(fsIt->second.src, Stage::Fragment);
+  auto prepared = [](GShader& shader, Stage stage) {
+    // CompileShader has already converted this source. Consume its temporary
+    // on the first link; later links may have different attribute bindings.
+    if (!shader.prepared) return ConvertEssl(shader.src,stage);
+    auto converted = std::move(*shader.prepared);
+    shader.prepared.reset();
+    return converted;
+  };
+  auto cv = prepared(vsIt->second, Stage::Vertex), cf = prepared(fsIt->second, Stage::Fragment);
   if (!cv.ok || !cf.ok) { p.log = cv.error + cf.error; return; }
   // atributos com nome livre (blit "p"): posição pelo glBindAttribLocation
   for (auto& [name, loc] : p.bindAttr) {
@@ -2174,6 +2219,7 @@ void nxglRenderbufferStorage(GLenum, GLenum, GLsizei w, GLsizei h) {
 }
 void nxglScissor(GLint x, GLint y, GLsizei w, GLsizei h) { S.sc[0] = x; S.sc[1] = y; S.sc[2] = w; S.sc[3] = h; }
 void nxglShaderSource(GLuint shader, GLsizei count, const GLchar* const* str, const GLint* len) {
+  g_shaders[shader].prepared.reset();
   auto& s = g_shaders[shader]; s.src.clear();
   for (GLsizei i = 0; i < count; ++i) s.src += len && len[i] >= 0 ? std::string(str[i], size_t(len[i])) : std::string(str[i]);
 }

@@ -24890,11 +24890,15 @@
    "address": 2182664480,
    "size": 288,
    "name": "sub_8218D120",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 288,
    "boundary_origin": "translated-instruction-addresses",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/animation_rotation.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2182664768,
@@ -24930,11 +24934,15 @@
    "address": 2182665008,
    "size": 472,
    "name": "sub_8218D330",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 472,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/game/animation_rotation.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2182665480,
@@ -164065,7 +164073,7 @@
    "library_evidence": null,
    "source": "src/decomp/xdk/audio_comb.cpp",
    "evidence": [
-    "evidence/verify/2026-11-07.json"
+    "evidence/verify/2026-11-28.json"
    ]
   },
   {
@@ -164079,7 +164087,7 @@
    "library_evidence": null,
    "source": "src/decomp/xdk/audio_comb.cpp",
    "evidence": [
-    "evidence/verify/2026-11-07.json"
+    "evidence/verify/2026-11-28.json"
    ]
   },
   {
@@ -166880,11 +166888,15 @@
    "address": 2186279728,
    "size": 728,
    "name": "sub_824FFB30",
-   "status": "recompiled",
+   "status": "verified",
    "original_extent_before_partition": 728,
    "boundary_origin": "pdata",
    "library": null,
-   "library_evidence": null
+   "library_evidence": null,
+   "source": "src/decomp/xdk/audio_biquad.cpp",
+   "evidence": [
+    "evidence/verify/2026-11-28.json"
+   ]
   },
   {
    "address": 2186280456,

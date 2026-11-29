@@ -21,6 +21,17 @@ int main() {
   auto same = cache.Vertex(in, source.data(), 0, 1024, false);
   assert(old == same && cache.hits == 1 && !old->cacheable.load());
   assert(cache.Vertex(in, source.data(), 0, 1024, false, 1) == old && old->cacheable.load());
+  // The triangulator validates every index. A change between sample points
+  // must invalidate its snapshot even when the sparse vertex hash is equal.
+  std::vector<uint16_t> validatedIndices(1024, 0);
+  auto initial = cache.Indices(4096, validatedIndices.data(), validatedIndices.size(), 1, 17);
+  auto reused = cache.Indices(4096, validatedIndices.data(), validatedIndices.size(), 2, 17);
+  assert(initial == reused && reused->cacheable);
+  validatedIndices[1] = 91;
+  auto updated = cache.Indices(4096, validatedIndices.data(), validatedIndices.size(), 2, 18);
+  assert(initial != updated && !updated->cacheable);
+  assert(std::memcmp(updated->bytes.data(), validatedIndices.data(), updated->bytes.size()) == 0);
+  assert(cache.Indices(4096, validatedIndices.data(), validatedIndices.size(), 2) != updated);
   auto hash = Sample(source.data(), 16, 1024, 16);
   source[13] = 1;
   assert(Sample(source.data(), 16, 1024, 16) != hash);

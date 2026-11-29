@@ -16,8 +16,12 @@
 #include "texture_hdr8.h"
 #include "constant_lod.h"
 #include "vertex_cache.h"
+#include "cluster_visibility.h"
 
 #include <SDL3/SDL.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #ifdef NIER_RENDER_VULKAN
 #include "vk/nxgl_vk.h"  // mesmo renderizador; o "driver" GLES2 por baixo é Vulkan (nxgl)
 #else
@@ -186,7 +190,7 @@ size_t Append(Frame& f, const void* p, size_t n) {
 Frame g_building, g_inflight;
 std::mutex g_queueMutex;
 std::condition_variable g_queueCv;
-bool g_hasInflight = false, g_quit = false;
+bool g_hasQueuedFrame = false, g_renderingFrame = false, g_quit = false;
 std::thread g_thread;
 std::atomic<uint32_t> g_interval{1};
 std::atomic<uint64_t> g_frames{0}, g_draws{0}, g_skipped{0}, g_recordedBytes{0};
@@ -212,7 +216,7 @@ void GuardBuilding() {
 void RecordSkip(const char* reason) {
   Cmd c{Kind::Skip};
   c.skipReason = reason;
-  g_building.cmds.push_back(c);
+  g_building.cmds.push_back(std::move(c));
 }
 
 // Effect passes may load ALU constants from GPU memory without updating the
@@ -291,8 +295,6 @@ struct TopDraw { uint32_t indices, vertices; uint8_t prim, cls; uint32_t vs, ps;
 std::vector<TopDraw> g_topDraws;  // só no perfil: desenhos da janela, para o top 10 por índices
 uint8_t g_drawClassCurrent = 0;
 uint64_t g_culledDraws = 0, g_culledIndices = 0, g_cullEval = 0, g_cullNoPattern = 0, g_cullNoData = 0;
-struct Aabb { float lo[3], hi[3]; bool ok; };
-std::unordered_map<uint64_t, Aabb> g_aabb;  // serial do atributo de posição -> AABB
 bool g_skipPrepass = false, g_skipShadow = false, g_sortByProgram = false;
 uint32_t g_fboBinds = 0;  // por janela de perfil (troca de alvo = recarga/gravação de tiles na Mali)
 void BindFbo(GLuint id) { if (g_gl.fbo != id) { g_gl.fbo = id; ++g_fboBinds; glBindFramebuffer(GL_FRAMEBUFFER, id); } }
@@ -883,6 +885,10 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
 // ---- programas
 struct CullInfo { bool ok = false; int row[4] = {-1, -1, -1, -1}; int posInput = -1; };
 struct HdrUniform { bool active=false;GLint gain=-1,bias=-1;std::array<float,4> lastGain{-1,-1,-1,-1},lastBias{}; };
+struct ConstantCache {
+  std::vector<float> values;
+  std::vector<uint8_t> raw; // populated only for a contiguous guest register bank
+};
 struct Program {
   std::vector<HdrUniform> hdr;
   ConstantLod lod;
@@ -892,7 +898,7 @@ struct Program {
   std::vector<std::pair<int, GLint>> bools;    // (índice, local)
   std::vector<std::pair<int, GLint>> samplers; // (fetch slot, local nx_size) — unidade = ordem
   int vcCount = 256, pcCount = 256;
-  std::vector<float> lastVc, lastPc;  // último banco enviado: glUniform4fv só nas faixas que mudaram
+  ConstantCache lastVc, lastPc;  // último banco enviado: glUniform4fv só nas faixas que mudaram
   bool vcSeq = false, pcSeq = false;  // VC[i] está em vc + i (confirmado no link): permite enviar faixas
   std::vector<int8_t> lastBools;      // -1 = nunca enviado
   int lastAlphaFunc = -2; float lastAlphaRef = -1e30f;
@@ -1022,7 +1028,10 @@ CullInfo ParseCull(const std::string& src) {
   int reg = -1;
   for (auto it = std::sregex_iterator(src.begin(), src.end(), opos); it != std::sregex_iterator(); ++it) {
     const auto& m = *it;
-    if (m[2].str() != m[4].str()) return ci;  // swizzles diferentes: o dot não é o produto direto
+    if (m[2].str() != m[4].str()) return ci;
+    std::string axes = m[2].str();
+    std::sort(axes.begin(),axes.end());
+    if (axes != "wxyz") return ci;  // swizzles diferentes: o dot não é o produto direto
     int r = std::stoi(m[3].str());
     if (reg >= 0 && r != reg) return ci;
     reg = r;
@@ -1036,17 +1045,27 @@ CullInfo ParseCull(const std::string& src) {
   ci.ok = true;
   return ci;
 }
+const CullInfo& CullInfoFor(const GuestShader& vs) {
+  // The position transform belongs to the vertex shader and is shared by its
+  // material variants. Parsing again on every program link stalls scene entry.
+  static std::unordered_map<uint64_t, CullInfo> infos;
+  auto [it, inserted] = infos.try_emplace(vs.key);
+  if (inserted) it->second = ParseCull(vs.source);
+  return it->second;
+}
 // C1-G8: VS com paleta de ossos em constantes (VC[B+addr], VC[B+1+addr], VC[B+2+addr], addr = 3 * índice do osso).
 // Com o skinning na CPU o VS lê as linhas da identidade como literais (e0/e1/e2): nenhum índice dinâmico de uniforme.
 // A saída do VS fica (Σ pesos do shader) × posição pré-misturada = a mesma de antes quando os pesos somam 1.
 struct RelSkinInfo { bool ok = false; int base = 0; int bones = 0; };
 const RelSkinInfo& RelSkinFor(const GuestShader* vs) {
+  static const RelSkinInfo unused{};
+  static const bool off = std::getenv("NIER_NO_REL_SKIN") != nullptr;
+  if (off || !vs->relativeConstants || !CpuSkin()) return unused;
   static std::unordered_map<uint64_t, RelSkinInfo> cache;  // uma análise por VS (não é por quadro)
   static std::mutex mx; std::lock_guard<std::mutex> lk(mx);  // thread do jogo (captura) e thread GL (referências estáveis)
   auto [it, inserted] = cache.try_emplace(vs->key);
   RelSkinInfo& r = it->second;
-  static bool off = std::getenv("NIER_NO_REL_SKIN") != nullptr;  // A/B: volta ao VC[k+addr]
-  if (!inserted || off || !vs->relativeConstants || !CpuSkin()) return r;
+  if (!inserted) return r;
   static const std::regex refRe(R"(VC\[nx_clamp_int\((\d+) \+ addr, 0, \d+\)\])");
   static const std::regex saRe(R"(float sa = ([^,]+), sb = [^;]+;\s*\n\s*addr = )");
   std::set<int> ks; size_t refs = 0;
@@ -1110,6 +1129,8 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   ProgramKey key{(vs->key * 0x9E3779B97F4A7C15ull ^ ps->key) + (flat ? 1 : 0) + (alphaTest ? 0 : 2) + (uint64_t(skinConst) << 3) + (relBase >= 0 ? 4 : 0) + (noDiscard ? (1ull << 62) : 0), gammaChannels, hdrChannels};
   auto it = g_programs.find(key);
   if (it != g_programs.end()) return it->second.id ? &it->second : nullptr;
+  static const bool timeShaders = std::getenv("NIER_SHADER_TIMING") != nullptr;
+  const auto linkStart = timeShaders ? Clock::now() : Clock::time_point{};
   Program& p = g_programs[key];
   p.lod = ParseConstantLod(vs->source,ps->source);
   if(p.lod.index>=0) { if(size_t(p.lod.index)<vs->constMap.size())p.lod.index=vs->constMap[p.lod.index];else p.lod.index=-1; }
@@ -1168,7 +1189,7 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   }
   p.dynIndex = vsSource.find("VC[nx_clamp_int(") != std::string::npos || vsSource.find("VT0[int(") != std::string::npos ||
                vsSource.find("[int(clamp(uv.x") != std::string::npos;
-  p.cull = ParseCull(vs->source);
+  p.cull = CullInfoFor(*vs);
   for (size_t at = 0; (at = vsSource.find(" vr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
   for (size_t at = 0; (at = vsSource.find(" sr = ", at)) != std::string::npos; at += 6) ++p.vsOps;
   GLuint v = CompileShader(GL_VERTEX_SHADER, vsSource.c_str(), vn), f = CompileShader(GL_FRAGMENT_SHADER, flat ? flatPs : psSource.c_str(), pn);
@@ -1237,36 +1258,74 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   // VC[i] em vc + i? (envio por faixa); conferido uma vez no link
   if (p.vc >= 0 && p.vcCount > 1) p.vcSeq = glGetUniformLocation(p.id, ("VC[" + std::to_string(p.vcCount - 1) + "]").c_str()) == p.vc + p.vcCount - 1 && glGetUniformLocation(p.id, "VC[1]") == p.vc + 1;
   if (p.pc >= 0 && p.pcCount > 1) p.pcSeq = glGetUniformLocation(p.id, ("PC[" + std::to_string(p.pcCount - 1) + "]").c_str()) == p.pc + p.pcCount - 1 && glGetUniformLocation(p.id, "PC[1]") == p.pc + 1;
+  if (timeShaders) {
+    const double took = Ms(linkStart, Clock::now());
+    if (took >= 10) std::fprintf(stderr,"[nier-shader-time] program %016llx %016llx %.2f ms\n",
+                                (unsigned long long)vs->key, (unsigned long long)ps->key, took);
+  }
   return &p;
 }
 
-std::vector<float> g_constants;
-// Envia as constantes na ordem compactada (GuestShader::constMap); literais por índice original.
-void UploadConstants(GLint location, int count, const uint8_t* bank, const GuestShader* s, std::vector<float>& last, bool sequential) {
-  if (location < 0) return;
-  size_t n = std::min<size_t>(size_t(count), s->constMap.size());
-  g_constants.resize(n * 4);
-  size_t literals = s->literals.size() / 4;
-  for (size_t j = 0; j < n; ++j) {
-    size_t reg = s->constMap[j];
-    if (reg >= 256 - literals) std::memcpy(&g_constants[j * 4], &s->literals[(reg - (256 - literals)) * 4], 16);
-    else for (int c = 0; c < 4; ++c) g_constants[j * 4 + c] = BEF(bank + reg * 16 + 4 * c);
+// Keep the last host-order value for each compact register. Convert and compare
+// one vec4 at a time so unchanged registers never touch a scratch bank.
+void UploadConstants(GLint location, int count, const uint8_t* bank, const GuestShader* s,
+                     ConstantCache& cache, bool sequential) {
+  if (location < 0 || count <= 0) return;
+  auto& last = cache.values;
+  const size_t n = std::min(size_t(count), s->constMap.size());
+  const bool fresh = last.size() != n * 4;
+  const size_t literalStart = 256 - s->literals.size() / 4;
+  if (fresh) {
+    last.resize(n * 4);
+    bool contiguous = n >= 32 && n <= literalStart;
+    for (size_t i = 0; contiguous && i < n; ++i) contiguous = s->constMap[i] == i;
+    cache.raw.resize(contiguous ? n * 16 : 0);
   }
-  if (last.size() == g_constants.size()) {
-    // só a faixa [primeiro, último] vec4 que mudou (matrizes por objeto mudam; luzes/material ficam)
-    size_t first = 0, lastIdx = n;
-    while (first < n && std::memcmp(&last[first * 4], &g_constants[first * 4], 16) == 0) ++first;
-    if (first == n) return;
-    while (lastIdx > first && std::memcmp(&last[(lastIdx - 1) * 4], &g_constants[(lastIdx - 1) * 4], 16) == 0) --lastIdx;
-    std::memcpy(&last[first * 4], &g_constants[first * 4], (lastIdx - first) * 16);
-    if (sequential) { g_vec4Sent += lastIdx - first; glUniform4fv(location + GLint(first), GLsizei(lastIdx - first), &g_constants[first * 4]); return; }
-    g_vec4Sent += n;
-    glUniform4fv(location, GLsizei(n), g_constants.data());
-    return;
+  size_t first = n, end = 0;
+  if (!cache.raw.empty()) {
+    first = 0; end = n;
+    if (!fresh) {
+      auto same = [&](size_t reg, size_t bytes) {
+        return std::memcmp(cache.raw.data() + reg * 16, bank + reg * 16, bytes) == 0;
+      };
+      // Bone palettes are dense. Skip groups of sixteen unchanged vec4s
+      // before converting the remaining interval to host byte order.
+      while (first + 16 <= n && same(first, 256)) first += 16;
+      while (first < n && same(first, 16)) ++first;
+      if (first == n) return;
+      while (end >= first + 16 && same(end - 16, 256)) end -= 16;
+      while (end > first && same(end - 1, 16)) --end;
+    }
+    std::memcpy(cache.raw.data() + first * 16, bank + first * 16, (end-first)*16);
+    for (size_t i = first; i < end; ++i) {
+#if defined(__aarch64__)
+      vst1q_f32(last.data()+4*i, vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(bank + 16*i))));
+#else
+      for (unsigned c = 0; c < 4; ++c) last[4*i+c] = BEF(bank + 16*i + 4*c);
+#endif
+    }
+  } else for (size_t i = 0; i < n; ++i) {
+    const size_t reg = s->constMap[i];
+    alignas(16) uint32_t words[4];
+    if (reg >= literalStart) {
+      std::memcpy(words, s->literals.data() + 4 * (reg - literalStart), sizeof(words));
+    } else {
+#if defined(__aarch64__)
+      vst1q_u32(words, vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(bank + reg * 16))));
+#else
+      for (unsigned c = 0; c < 4; ++c) words[c] = BE32(bank + reg * 16 + c * 4);
+#endif
+    }
+    float* cached = last.data() + i * 4;
+    if (!fresh && std::memcmp(cached, words, sizeof(words)) == 0) continue;
+    std::memcpy(cached, words, sizeof(words));
+    first = std::min(first, i);
+    end = i + 1;
   }
-  last = g_constants;
-  g_vec4Sent += n;
-  glUniform4fv(location, GLsizei(n), g_constants.data());
+  if (first == n) return;
+  if (!sequential) { first = 0; end = n; }
+  g_vec4Sent += end - first;
+  glUniform4fv(location + GLint(first), GLsizei(end - first), last.data() + 4 * first);
 }
 
 // ---- estados fixos
@@ -1421,17 +1480,18 @@ void TrimBufferObjects(bool all = false) {
 bool g_bufferAuditReference = false; // render-thread-only diagnostic
 // Paleta de ossos para o VS: lê a textura float4 1024x1 (fmt 38) da memória do guest e envia só a janela de
 // texels [4*osso_min, 4*osso_max+4) que o desenho usa (ossos = atributo inteiro 8_8_8_8 do VS).
-std::unordered_map<uint64_t, std::pair<int, int>> g_boneRange;  // serial do atributo -> (min, max)
-// Remapeamento de ossos por malha (Mali: ~55 ossos cabem): os índices únicos viram slots 0..n-1, o atributo é
-// reescrito uma vez por malha (payload próprio, VBO em cache pelo X1) e só os ossos usados vão para VT<t>.
-struct BoneRemap { std::vector<int> bones; uint8_t slotOf[256]; buffers::Ref payload; };
-std::unordered_map<uint64_t, BoneRemap> g_boneRemap;  // serial do atributo original -> remapeamento
+// Bone indices, their compact palette and rest-pose bounds share the lifetime
+// of the immutable source buffer. Only the render thread builds this metadata.
+using BoneRemap = buffers::BoneData;
+BoneRemap& BoneDataFor(const buffers::Ref& data) {
+  if (!data->boneData) data->boneData = std::make_shared<BoneRemap>();
+  return *data->boneData;
+}
 buffers::Ref g_drawRemap[kMaxInputs];                 // por desenho: payload remapeado a ligar no lugar do original
 const BoneRemap* BoneRemapFor(const buffers::Ref& data, uint32_t vertexCount) {
   if (!data || data->layout.type != GL_UNSIGNED_BYTE || data->layout.components != 4 || data->layout.normalized) return nullptr;
-  auto it = g_boneRemap.find(data->serial);
-  if (it != g_boneRemap.end()) return &it->second;
-  BoneRemap r{};
+  auto& r = BoneDataFor(data);
+  if (r.payload) return &r;
   bool used[256] = {};
   size_t n = std::min<size_t>(size_t(vertexCount) * 4, data->bytes.size());
   for (size_t i = 0; i < n; ++i) used[data->bytes[i]] = true;
@@ -1442,28 +1502,23 @@ const BoneRemap* BoneRemapFor(const buffers::Ref& data, uint32_t vertexCount) {
   pl->cacheable.store(true);
   for (size_t i = 0; i < pl->bytes.size(); ++i) pl->bytes[i] = r.slotOf[pl->bytes[i]];
   r.payload = pl;
-  return &(g_boneRemap[data->serial] = std::move(r));
+  return &r;
 }
-// Conversões estáticas por malha (float4 por vértice) em cache por serial: índices de osso, pesos, posição, direções.
-// Usado pelas threads do skinning (trava; o dono do vetor é o shared_ptr devolvido, o teto pode limpar o mapa).
-std::mutex g_floatMx;
-std::unordered_map<uint64_t, std::shared_ptr<const std::vector<float>>> g_floatCache;
+// Derived vertices live with the immutable snapshot. Render and skinning
+// threads may request the same mesh concurrently.
 std::atomic<uint64_t> g_convNs{0}, g_convMisses{0}, g_convVertices{0};  // perfil: conversões float4 que erraram o cache
 std::shared_ptr<const std::vector<float>> FloatsFor(const buffers::Ref& data, uint32_t count) {
-  if (!data) return nullptr;
-  {
-    std::lock_guard<std::mutex> lk(g_floatMx);
-    auto it = g_floatCache.find(data->serial);
-    if (it != g_floatCache.end()) return it->second;
-  }
-  auto t0 = Clock::now();
-  auto v = std::make_shared<std::vector<float>>(size_t(count) * 4);
-  if (!ConvertInput(data->input, data->raw.data(), data->endian, 0, count, v->data())) return nullptr;
-  g_convNs += uint64_t(Ms(t0, Clock::now()) * 1e6); ++g_convMisses; g_convVertices += count;
-  std::lock_guard<std::mutex> lk(g_floatMx);
-  if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não cresce sem fim
-  g_floatCache[data->serial] = v;
-  return v;
+  if (!data || count > data->count) return nullptr;
+  std::call_once(data->floatOnce, [&] {
+    const auto start = Clock::now();
+    auto values = std::make_shared<std::vector<float>>(size_t(data->count) * 4);
+    if (!ConvertInput(data->input, data->raw.data(), data->endian, 0, data->count, values->data())) return;
+    data->floats = std::move(values);
+    g_convNs += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+    ++g_convMisses;
+    g_convVertices += data->count;
+  });
+  return data->floats;
 }
 // VBOs transitórios para os streams deformados (anel por quadro × atributo)
 GLuint g_transient[3][kMaxInputs] = {};
@@ -1745,9 +1800,8 @@ void UploadVertexTextures(const Frame& f, const Cmd& c, Program& p, const uint8_
     const auto& in = c.vs->inputs[i];
     if (in.format != 6 || !in.isInteger) continue;
     int lo = 1 << 30, hi = -1;
-    uint64_t serial = c.vertexData[i] ? c.vertexData[i]->serial : 0;
-    auto cached = serial ? g_boneRange.find(serial) : g_boneRange.end();
-    if (cached != g_boneRange.end()) { lo = cached->second.first; hi = cached->second.second; }
+    auto* meta = c.vertexData[i] ? &BoneDataFor(c.vertexData[i]) : nullptr;
+    if (meta && meta->rangeReady) { lo = meta->minimum; hi = meta->maximum; }
     else {
       const float* v = nullptr; static std::vector<float> tmp;
       if (c.vertexData[i]) {
@@ -1757,7 +1811,7 @@ void UploadVertexTextures(const Frame& f, const Cmd& c, Program& p, const uint8_
       } else if (c.inputs[i] != 0) v = reinterpret_cast<const float*>(f.blob.data() + c.inputs[i]);
       if (!v) continue;
       for (size_t k = 0, n = size_t(c.vertexCount) * 4; k < n; ++k) { int b = int(v[k]); lo = std::min(lo, b); hi = std::max(hi, b); }
-      if (serial) g_boneRange[serial] = {lo, hi};
+      if (meta) { meta->minimum = lo; meta->maximum = hi; meta->rangeReady = true; }
     }
     if (hi < 0) continue;
     if (bmax < 0) { bmin = lo; bmax = hi; } else { bmin = std::min(bmin, lo); bmax = std::max(bmax, hi); }
@@ -1790,13 +1844,29 @@ void UploadVertexTextures(const Frame& f, const Cmd& c, Program& p, const uint8_
 // frustum (os 8 cantos atrás do mesmo plano) ou < 2 px na tela (todos os cantos à frente) = não desenha.
 uint64_t g_lodHist[8] = {}, g_lodCulledIdx = 0;
 std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> g_vtxByVs; std::unordered_map<uint64_t, int> g_vtxOps;
+const buffers::Bounds& BoundsFor(const buffers::Ref& data) {
+  auto& bounds = data->bounds;
+  if (bounds.ready) return bounds;
+  bounds.ready = true;
+  if (!data->count) return bounds;
+  static std::vector<float> scratch;  // render thread only
+  scratch.resize(size_t(data->count) * 4);
+  if (!ConvertInput(data->input,data->raw.data(),data->endian,0,data->count,scratch.data())) return bounds;
+  for (unsigned axis=0;axis<3;++axis) { bounds.lo[axis]=1e30f; bounds.hi[axis]=-1e30f; }
+  for (uint32_t v=0;v<data->count;++v) for (unsigned axis=0;axis<3;++axis) {
+    const float value=scratch[4*v+axis];
+    bounds.lo[axis]=std::min(bounds.lo[axis],value);
+    bounds.hi[axis]=std::max(bounds.hi[axis],value);
+  }
+  bounds.valid=true;
+  for(unsigned axis=0;axis<3;++axis)
+    bounds.valid &= std::isfinite(bounds.lo[axis]) && std::isfinite(bounds.hi[axis]);
+  return bounds;
+}
 bool CullDraw(const Frame& f, const Cmd& c) {
   static bool off = std::getenv("NIER_NO_CULL_AABB") != nullptr;
   if (off || !c.vs || !c.ps) return false;
-  static std::unordered_map<uint64_t, CullInfo> infos;  // por VS (o alpha test do PS não muda o VS)
-  auto ci = infos.find(c.vs->key);
-  if (ci == infos.end()) ci = infos.emplace(c.vs->key, ParseCull(c.vs->source)).first;
-  const CullInfo& cull = ci->second;
+  const CullInfo& cull = CullInfoFor(*c.vs);
   if (!cull.ok) {
     ++g_cullNoPattern;
     if (DiagOsso()) { static std::map<uint64_t, uint64_t> miss; static uint64_t n = 0; miss[c.vs->key] += c.indexCount;
@@ -1809,18 +1879,8 @@ bool CullDraw(const Frame& f, const Cmd& c) {
   if (pi < 0 || uint32_t(pi) >= c.inputCount || !c.vertexData[pi]) { ++g_cullNoData; return false; }
   ++g_cullEval;
   const auto& data = c.vertexData[pi];
-  auto it = g_aabb.find(data->serial);
-  if (it == g_aabb.end()) {
-    Aabb a{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, false};
-    static std::vector<float> tmp; tmp.resize(size_t(c.vertexCount) * 4);
-    if (ConvertInput(data->input, data->raw.data(), data->endian, 0, c.vertexCount, tmp.data()) && c.vertexCount > 0) {
-      for (uint32_t v = 0; v < c.vertexCount; ++v) for (int k = 0; k < 3; ++k) { float x = tmp[v * 4 + k]; a.lo[k] = std::min(a.lo[k], x); a.hi[k] = std::max(a.hi[k], x); }
-      a.ok = std::isfinite(a.lo[0]) && std::isfinite(a.hi[0]) && std::isfinite(a.lo[1]) && std::isfinite(a.hi[1]) && std::isfinite(a.lo[2]) && std::isfinite(a.hi[2]);
-    }
-    it = g_aabb.emplace(data->serial, a).first;
-  }
-  const Aabb& a = it->second;
-  if (!a.ok) return false;
+  const auto& a = BoundsFor(data);
+  if (!a.valid) return false;
   const uint8_t* state = f.blob.data() + c.state;
   float m[4][4];
   size_t literals = c.vs->literals.size() / 4;
@@ -1885,7 +1945,6 @@ SkinClip ParseSkinClip(const std::string& src) {
   return sc;
 }
 uint64_t g_skinCulled = 0, g_skinCullEval = 0;
-std::unordered_map<uint64_t, std::vector<uint16_t>> g_boneSet;  // serial dos índices -> ossos usados (com peso > 0)
 bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t* state) {
   static const bool off = std::getenv("NIER_NO_SKIN_CULL") != nullptr;
   static const bool dbg = std::getenv("NIER_SKIN_CULL_DEBUG") != nullptr;
@@ -1905,17 +1964,18 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   // ossos usados (cache por serial do atributo de índices)
   int lo = 1 << 30, hi = -1;
   const auto& idata = c.vertexData[idxIn];
-  if (auto it = g_boneRange.find(idata->serial); it != g_boneRange.end()) { lo = it->second.first; hi = it->second.second; }
+  auto& meta = BoneDataFor(idata);
+  if (meta.rangeReady) { lo = meta.minimum; hi = meta.maximum; }
   else {
     static std::vector<float> tmp; tmp.resize(size_t(c.vertexCount) * 4);
     if (!ConvertInput(idata->input, idata->raw.data(), idata->endian, 0, c.vertexCount, tmp.data())) return false;
     for (float v : tmp) { int b = int(v); lo = std::min(lo, b); hi = std::max(hi, b); }
-    g_boneRange[idata->serial] = {lo, hi};
+    meta.minimum = lo; meta.maximum = hi; meta.rangeReady = true;
   }
   if (hi < 0 || lo < 0 || hi - lo > 255) { ++why[3]; return false; }
-  auto bs = g_boneSet.find(idata->serial);
-  if (bs == g_boneSet.end()) {
-    const auto& wdata = c.vertexData[wIn];
+  const auto& wdata = c.vertexData[wIn];
+  if (!wdata) { ++why[3]; return false; }
+  if (meta.weightSerial != wdata->serial) {
     static std::vector<float> ti, tw; ti.resize(size_t(c.vertexCount) * 4); tw.resize(size_t(c.vertexCount) * 4);
     std::vector<uint16_t> set;
     if (wdata && ConvertInput(idata->input, idata->raw.data(), idata->endian, 0, c.vertexCount, ti.data()) && ConvertInput(wdata->input, wdata->raw.data(), wdata->endian, 0, c.vertexCount, tw.data())) {
@@ -1923,23 +1983,14 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
       for (size_t k = 0; k < ti.size(); ++k) if (tw[k] > 0.0f) { int b = int(ti[k]); if (b >= 0 && b < 256) used[b] = 1; }
       for (int b = 0; b < 256; ++b) if (used[b]) set.push_back(uint16_t(b));
     }
-    bs = g_boneSet.emplace(idata->serial, std::move(set)).first;
+    meta.weighted = std::move(set);
+    meta.weightSerial = wdata->serial;
   }
-  if (bs->second.empty()) { ++why[3]; return false; }
+  if (meta.weighted.empty()) { ++why[3]; return false; }
   // caixa da malha em repouso
   const auto& pdata = c.vertexData[posIn[0]];
-  auto ai = g_aabb.find(pdata->serial);
-  if (ai == g_aabb.end()) {
-    Aabb a{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, false};
-    static std::vector<float> tmp; tmp.resize(size_t(c.vertexCount) * 4);
-    if (ConvertInput(pdata->input, pdata->raw.data(), pdata->endian, 0, c.vertexCount, tmp.data()) && c.vertexCount > 0) {
-      for (uint32_t v = 0; v < c.vertexCount; ++v) for (int k = 0; k < 3; ++k) { float x = tmp[v * 4 + k]; a.lo[k] = std::min(a.lo[k], x); a.hi[k] = std::max(a.hi[k], x); }
-      a.ok = std::isfinite(a.lo[0] + a.lo[1] + a.lo[2] + a.hi[0] + a.hi[1] + a.hi[2]);
-    }
-    ai = g_aabb.emplace(pdata->serial, a).first;
-  }
-  if (!ai->second.ok) return false;
-  const Aabb& a = ai->second;
+  const auto& a = BoundsFor(pdata);
+  if (!a.valid || !std::isfinite(a.lo[0]+a.lo[1]+a.lo[2]+a.hi[0]+a.hi[1]+a.hi[2])) return false;
   // linhas do recorte
   float m[4][4];
   const size_t literals = c.vs->literals.size() / 4;
@@ -1962,7 +2013,7 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   int total = 0;
   float scaleMax = 0, scaleMin = 1e30f;
   float sx0 = 1e30f, sx1 = -1e30f, sy0 = 1e30f, sy1 = -1e30f; bool allFront = true;
-  for (int b : bs->second) {
+  for (int b : meta.weighted) {
     if (b < lo || b > hi) continue;
     float bm[3][4];
     for (int r = 0; r < 3; ++r) for (int q = 0; q < 4; ++q) { uint8_t e[4]; std::memcpy(e, src + (size_t(4 * (b - lo) + r) * 4 + q) * 4, 4); xenos::Swap(e, 4, t.endian); std::memcpy(&bm[r][q], e, 4); }
@@ -2001,7 +2052,7 @@ struct ClusterMesh {
   bool ok = false;
   std::vector<GLuint> vbo; std::vector<buffers::Layout> layout;
   GLuint ibo = 0;
-  struct Cl { uint32_t first, count; float lo[3], hi[3]; uint32_t verts; };
+  struct Cl { uint32_t first, count; float lo[3], hi[3]; uint32_t verts; float magnitude = 1; };
   std::vector<Cl> cl;
   std::vector<std::weak_ptr<const buffers::Payload>> refs;
   uint64_t used = 0;
@@ -2080,6 +2131,9 @@ const ClusterMesh* ClusterFor(const Cmd& c, const Program& p) {
     cur.count += 3;
   }
   close();
+  for (auto& cluster : m.cl)
+    for (unsigned a = 0; a < 3; ++a)
+      cluster.magnitude = std::max({cluster.magnitude, std::fabs(cluster.lo[a]), std::fabs(cluster.hi[a])});
   if (m.cl.size() < 2) return nullptr;  // malha pequena: sem ganho
   m.vbo.resize(c.inputCount); m.layout.resize(c.inputCount);
   std::vector<uint8_t> tmp;
@@ -2124,9 +2178,9 @@ bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
   if (!MvpRows(c, p.cull, state, mvp)) return false;
   const ClusterMesh* m = ClusterFor(c, p);
   if (!m) { ++g_clWhy[6]; return false; }
-  // distância de corte dos grupos (autorizada pelo dono): padrão 80 com os agrupamentos (cidade da abertura sem
-  // diferença visível no PC); NIER_LOD_DIST=0 desliga, outro valor troca
-  static float lodDist = std::getenv("NIER_LOD_DIST") ? float(std::atof(std::getenv("NIER_LOD_DIST"))) : 80.0f;
+  static const char* requestedLod = std::getenv("NIER_LOD_DIST");
+  static const float lodDistance = requestedLod ? float(std::atof(requestedLod)) : 80.f;
+  const ClusterVisibility visibility(mvp);
   for (uint32_t i = 0; i < c.inputCount; ++i) {
     glBindBuffer(GL_ARRAY_BUFFER, m->vbo[i]);
     const auto& l = m->layout[i];
@@ -2142,17 +2196,11 @@ bool TryClusterDraw(const Cmd& c, const Program& p, const uint8_t* state) {
     ++g_clCalls; runCount = 0;
   };
   for (const auto& k : m->cl) {
-    int out[6] = {}; float minW = 1e30f;
-    for (int i = 0; i < 8; ++i) {
-      float v[4] = {(i & 1) ? k.hi[0] : k.lo[0], (i & 2) ? k.hi[1] : k.lo[1], (i & 4) ? k.hi[2] : k.lo[2], 1.0f}, cl[4];
-      for (int r = 0; r < 4; ++r) cl[r] = mvp[r][0] * v[0] + mvp[r][1] * v[1] + mvp[r][2] * v[2] + mvp[r][3] * v[3];
-      float w = cl[3]; minW = std::min(minW, w);
-      if (cl[0] < -w) ++out[0]; if (cl[0] > w) ++out[1]; if (cl[1] < -w) ++out[2]; if (cl[1] > w) ++out[3]; if (cl[2] < 0) ++out[4]; if (cl[2] > w) ++out[5];
+    if (!visibility.visible(k.lo, k.hi, k.magnitude, g_config.renderWidth, g_config.renderHeight,
+                            lodDistance, requestedLod != nullptr)) {
+      flush();
+      continue;
     }
-    bool culled = false;
-    for (int q = 0; q < 6; ++q) if (out[q] == 8) culled = true;
-    if (lodDist > 0 && minW > lodDist) culled = true;
-    if (culled) { flush(); continue; }
     if (runCount && runFirst + runCount != k.first) flush();
     if (!runCount) runFirst = k.first;
     runCount += k.count; g_clVertsDrawn += k.verts;
@@ -2339,7 +2387,6 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
   auto t0 = Clock::now();
   for (auto& r : g_drawRemap) r.reset();  // só UploadVertexTextures liga um remapeamento para ESTE desenho
   for (auto& u : g_transientUsed) u = false;  // idem para os streams deformados na CPU
-  if (g_floatCache.size() > 4096) g_floatCache.clear();  // teto: serial novo a cada quadro não pode crescer a memória sem fim
   if (rd.skip) return;  // nível de bloom mantido do quadro anterior
   Target& drawTarget = rd.key ? DirectTarget(rd.key, rd.w, rd.h) : CurrentTarget(state);
   if (rd.key && rd.passStart) if (auto it = g_targets.find(TargetKeyOf(state)); it != g_targets.end() && !it->second.pendingClears.empty()) ApplyPendingClear(it->second, drawTarget.fbo, drawTarget.w, drawTarget.h, rd.scale);
@@ -2645,10 +2692,9 @@ void PlanDirectPasses(const Frame& f) {
     }
   }
   static bool off = std::getenv("NIER_NO_DIRECT_RESOLVE") != nullptr;
-  if (off) return;
   std::map<uint64_t, std::vector<size_t>> open;  // alvo -> desenhos desde o último Resolve desse alvo
   float s = Scale();
-  for (size_t i = 0; i < f.cmds.size(); ++i) {
+  for (size_t i = 0; !off && i < f.cmds.size(); ++i) {
     const Cmd& c = f.cmds[i];
     if (c.kind == Kind::Draw) { open[TargetKeyOf(f.blob.data() + c.state)].push_back(i); continue; }
     if (c.kind != Kind::Resolve) continue;
@@ -3404,13 +3450,13 @@ void RenderThread() {
   for (;;) {
     {
       std::unique_lock lock(g_queueMutex);
-      g_queueCv.wait(lock, [] { return g_hasInflight || g_quit; });
+      g_queueCv.wait(lock, [] { return g_hasQueuedFrame || g_quit; });
       if (g_quit) break;
-      work.blob.swap(g_inflight.blob);
-      work.cmds.swap(g_inflight.cmds);
-      work.skinJobs.swap(g_inflight.skinJobs); g_inflight.skinJobs.clear();
-      work.presentInterval = g_inflight.presentInterval;
+      std::swap(work,g_inflight);
+      g_hasQueuedFrame = false;
+      g_renderingFrame = true;
     }
+    g_queueCv.notify_all();
     auto tr = Clock::now();
     static bool abCycle = std::getenv("NIER_AB_CYCLE") != nullptr;
     static int abPeriod = std::getenv("NIER_AB_PERIOD") ? std::max(2, std::atoi(std::getenv("NIER_AB_PERIOD"))) : 6;
@@ -3542,15 +3588,18 @@ void RenderThread() {
       g_textureMs = g_sigMs = g_decodeMs = g_uploadMs = g_replayMs = g_swapMs = 0;
       windowStart = now; windowFirst = n;
     }
+    work.Clear();
     {
       std::lock_guard lock(g_queueMutex);
-      work.Clear();
-      TrimBufferObjects(); TrimClusters();
-      g_inflight.blob.swap(work.blob);
-      g_inflight.cmds.swap(work.cmds);
-      g_hasInflight = false;
+      // Preserve a newer complete frame queued while this one was drawn.
+      // The empty storage goes back to the producer only when the slot is free.
+      if (!g_hasQueuedFrame) std::swap(work,g_inflight);
+      g_renderingFrame = false;
     }
     g_queueCv.notify_all();
+    // These caches belong to the render thread. The guest can already submit
+    // its next command buffer while expired Vulkan resources are retired.
+    TrimBufferObjects(); TrimClusters();
   }
   TrimBufferObjects(true);
   for (auto& slot : g_streamSlots) { glDeleteBuffers(1, &slot.vertex); glDeleteBuffers(1, &slot.index); }
@@ -3702,7 +3751,7 @@ bool Init(const Config& config, const GuestMemory& memory) {
   } else {
     SDL_GL_MakeCurrent(g_window, nullptr);  // a thread de render assume o contexto
   }
-  g_quit = false;
+  g_quit = g_hasQueuedFrame = g_renderingFrame = false;
   g_thread = std::thread(RenderThread);
   g_enabled = true;
   std::fprintf(stderr, "[nier-gl] renderizador ligado; tradutor %s\n", TranslatorAvailable() ? "presente" : "AUSENTE");
@@ -3726,8 +3775,9 @@ const Config& Settings() { return g_config; }
 // C1-H3: cache de triangulação na thread de captura. Malhas estáticas mandam o mesmo IB todo quadro: a chave é
 // (endereço físico, contagem, 16/32 bits, primitiva) e a validação é memcmp dos bytes brutos (muito mais barato que
 // trocar bytes + triangular ~550 mil índices/quadro no A53). NIER_NO_TRI_CACHE=1 desliga (A/B).
-struct TriCacheEntry { uint64_t used = 0; std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
+struct TriCacheEntry { uint64_t used = 0, revision = 0; std::vector<uint8_t> raw; std::vector<uint16_t> tri; uint32_t lo = 0, hi = 0; GLenum mode = GL_TRIANGLES; };
 std::unordered_map<uint64_t, TriCacheEntry> g_triCache;
+uint64_t g_triRevision = 0;
 // C1-H4: inicia o skinning do desenho recém-gravado (thread do jogo). st = estado copiado deste comando.
 uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = 1469598103934665603ull) {
   for (size_t i = 0; i + 8 <= n; i += 8) { uint64_t w; std::memcpy(&w, p + i, 8); h = (h ^ w) * 1099511628211ull; }
@@ -3848,6 +3898,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   int64_t first = 0;
   uint32_t vertices = 0;
   const std::vector<uint16_t>* triCached = nullptr;
+  uint64_t revision = 0;
   if (indexed) {
     // Objeto IB (+0x3144): palavra 0 bit 31 = índices de 32 bits; +0x18 = endereço dos dados.
     uint32_t ib = BE32(Field(copy, kIndexBuffer));
@@ -3866,6 +3917,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
       if (hit != g_triCache.end()) hit->second.used = g_bufferRecordingFrame;
       if (hit != g_triCache.end() && hit->second.raw.size() == size_t(count) * bytes && std::memcmp(hit->second.raw.data(), src, hit->second.raw.size()) == 0) {
         ++g_triHits;
+        revision = hit->second.revision;
         triCached = &hit->second.tri; g_triMode = hit->second.mode;
         first = int64_t(int32_t(baseVertex)) + hit->second.lo; vertices = hit->second.hi - hit->second.lo + 1;
       }
@@ -3897,6 +3949,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
       if (g_triCache.size() > 8192) g_triCache.clear();
       uint64_t triKey = (c.indexAddress * 0x9E3779B97F4A7C15ull) ^ (uint64_t(count) << 8) ^ (uint64_t(primitive) << 1) ^ uint64_t(is32);
       auto& e = g_triCache[triKey];
+      revision = e.revision = ++g_triRevision;
       e.used = g_bufferRecordingFrame;
       e.raw.assign(src, src + size_t(count) * bytes); e.tri = g_triIndices; e.lo = lo; e.hi = hi; e.mode = g_triMode;
       ++g_triMisses;
@@ -3927,14 +3980,14 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   c.mode = g_triMode;
   if (ReferenceBuffers() || c.up) c.indices = Append(g_building, tri.data(), tri.size() * 2);
   else {
-    c.indexData = g_bufferSnapshots.Indices(c.indexAddress, tri.data(), c.indexCount, g_bufferRecordingFrame);
+    c.indexData = g_bufferSnapshots.Indices(c.indexAddress, tri.data(), c.indexCount, g_bufferRecordingFrame, revision);
     g_building.bufferBytes += c.indexData->raw.size() + c.indexData->bytes.size();
   }
   recordTimer.Mark(4);
   StartSkinJob(c, g_building.blob.data() + c.state);
   recordTimer.Mark(5);
   g_recordedBytes = g_building.blob.size();
-  g_building.cmds.push_back(c);
+  g_building.cmds.push_back(std::move(c));
 }
 
 void RecordBeginVertices(uint32_t device, uint32_t primitive, uint32_t vertexCount, uint32_t stride, uint32_t guestData) {
@@ -3980,7 +4033,7 @@ void RecordDrawUPImpl(uint32_t device, uint32_t primitive, uint32_t vertexCount,
     c.indexData = g_bufferSnapshots.Indices(c.indexAddress, g_triIndices.data(), c.indexCount, g_bufferRecordingFrame);
     g_building.bufferBytes += c.indexData->raw.size() + c.indexData->bytes.size();
   }
-  g_building.cmds.push_back(c);
+  g_building.cmds.push_back(std::move(c));
 }
 
 }  // namespace
@@ -4020,7 +4073,7 @@ void RecordResolve(uint32_t device, uint32_t flags, const int32_t* rect, uint32_
       }
     }
   }
-  g_building.cmds.push_back(c);
+  g_building.cmds.push_back(std::move(c));
 }
 
 // ClearF(dev, flags, rect*, cor RGBA*, Z, stencil) do jogo: vira um comando de limpeza (mesmo caminho do Resolve com
@@ -4073,7 +4126,7 @@ void Present() {
   }
   auto waitStart = Clock::now();
   std::unique_lock lock(g_queueMutex);
-  if (mode == 0 && g_hasInflight && !g_quit && burst < 3 && g_traceFrame.load() < 0) {
+  if (mode == 0 && g_hasQueuedFrame && !g_quit && burst < 3 && g_traceFrame.load() < 0) {
     // auto: a thread GL está ocupada; o quadro novo toma o lugar do que ainda não começou (esse é pulado)
     g_inflight.blob.swap(g_building.blob);
     g_inflight.cmds.swap(g_building.cmds);
@@ -4083,7 +4136,10 @@ void Present() {
     noteDrop();
     return;
   }
-  g_queueCv.wait(lock, [] { return !g_hasInflight || g_quit; });
+  static const bool allowAhead = std::getenv("NIER_RENDER_AHEAD") != nullptr;
+  const bool canQueue = mode == 0 || allowAhead;
+  g_queueCv.wait(lock, [canQueue] { return g_quit || (!g_hasQueuedFrame && (canQueue || !g_renderingFrame)); });
+  if (g_quit) { g_building.Clear(); return; }
   burst = 0;
   g_gameWaitNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - waitStart).count());
   g_inflight.blob.swap(g_building.blob);
@@ -4091,7 +4147,7 @@ void Present() {
   g_inflight.skinJobs.swap(g_building.skinJobs);
   g_inflight.presentInterval = g_interval;
   g_building.Clear();
-  g_hasInflight = true;
+  g_hasQueuedFrame = true;
   lock.unlock();
   g_queueCv.notify_all();
 }

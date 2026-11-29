@@ -136,6 +136,17 @@ void DoFlip(uint32_t i) {
   ++g_frames; ++g_statFrames; g_flipTime += t1 - t0;
   // travadinhas: intervalo entre trocas de tela (a 30 qps o normal é 33 ms; > 50 ms = quadro perdido que se nota)
   static double lastFlip = 0, worst = 0; static unsigned hitches = 0, big = 0;
+  static FILE* timingFile = [] {
+    const char* path = std::getenv("NIER_FRAME_TIMES");
+    FILE* f = path && *path ? std::fopen(path, "w") : nullptr;
+    if (f) std::fputs("frame,flip_s,interval_ms,submit_interval_ms,ready_ms\n",f);
+    return f;
+  }();
+  if (timingFile && lastFlip > 0) {
+    std::fprintf(timingFile,"%llu,%.6f,%.3f,%.3f,%.3f\n",
+                 static_cast<unsigned long long>(g_frames),t1,(t1-lastFlip)*1000.,gap,lat);
+    if ((g_frames & 63) == 0) std::fflush(timingFile);
+  }
   if (lastFlip > 0) { double dt = (t1 - lastFlip) * 1000.0; worst = std::max(worst, dt); if (dt > 50.0) { ++hitches; if (gap > 40.0) ++lateCpu; else ++lateGpu; } if (dt > 100.0) ++big; }
   lastFlip = t1;
   if (t1 - g_statStart >= 5.0) {

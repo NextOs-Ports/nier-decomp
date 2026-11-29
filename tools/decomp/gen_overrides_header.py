@@ -16,6 +16,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('inventory'); ap.add_argument('output')
 ap.add_argument('--run', action='append', default=[])
 ap.add_argument('--only'); ap.add_argument('--exclude')
+ap.add_argument('--hook-source', action='append', default=[])
 a = ap.parse_args()
 inv = json.load(open(a.inventory))
 names = {f['name'] for f in inv['functions'] if f.get('status') == 'verified'}
@@ -31,9 +32,11 @@ if a.exclude: names -= read_list(a.exclude)
 # Não substituir silenciosamente o hook nem produzir dois símbolos fortes no link.
 hooks_file = pathlib.Path(__file__).resolve().parents[2] / 'port/render/d3d_hooks.cpp'
 hooks = set(re.findall(r'REX_HOOK_RAW\((sub_[0-9A-F]{8})\)', hooks_file.read_text()))
+for source in a.hook_source:
+    hooks.update(re.findall(r'REX_HOOK_RAW\((sub_[0-9A-F]{8})\)', pathlib.Path(source).read_text()))
 reserved = names & hooks
 if reserved:
-    print('preservados hooks do render: ' + ', '.join(sorted(reserved)), file=sys.stderr)
+    print('preservados hooks do port: ' + ', '.join(sorted(reserved)), file=sys.stderr)
 names -= hooks
 out = ['// GERADO por tools/decomp/gen_overrides_header.py — não editar.',
        f'// {len(names)} reconstruções verificadas substituem o código recompilado.',

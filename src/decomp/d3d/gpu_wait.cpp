@@ -1,5 +1,9 @@
 // Espera da CPU pela GPU no Direct3D do XDK 2.0.9328, reconstruída do NieR.
 #include <nier/decomp.h>
+#if defined(__linux__) && !defined(NIER_VERIFY)
+#include <cstdlib>
+#include <ctime>
+#endif
 using namespace nier::guest;
 
 DECLARE_REX_FUNC(sub_8255D138);   // thread atual → identificador
@@ -35,9 +39,15 @@ constexpr uint32_t kTickToSeconds = 0x820007DC; // float constante: fator final 
 
 DECLARE_REX_FUNC(sub_825744F8);   // tenta liberar espaço no anel (descarrega comandos)
 
+#if defined(__linux__) && !defined(NIER_VERIFY)
+static thread_local unsigned unchangedPolls;
+#endif
 // sub_82579C58 (48 bytes) — início de uma espera: guarda device, motivo, valor atual do
 // contador da GPU, o relógio em ms (duas vezes) e o relógio do console.
 NIER_DECOMP(sub_82579C58) {
+#if defined(__linux__) && !defined(NIER_VERIFY)
+  unchangedPolls = 0;
+#endif
   const uint32_t wait = ctx.r3.u32, device = ctx.r4.u32;
   st32(base, wait + GpuWait::device, device);
   st32(base, wait + GpuWait::kind, ctx.r5.u32);
@@ -118,7 +128,21 @@ NIER_VERIFY_SPEC(sub_82573758, 0x82573758,
 NIER_DECOMP(sub_82579D50) {
   const uint32_t wait = ctx.r3.u32;
   const uint32_t device = ld32(base, wait + GpuWait::device);
-  for (int i = 0; i < 4; ++i) nier::host::spin_pause();
+#if defined(__linux__) && !defined(NIER_VERIFY)
+  static const bool backoff = std::getenv("NIER_RING_BACKOFF") != nullptr;
+  if (backoff) {
+    if (unchangedPolls < 2) { ++unchangedPolls; nier::host::spin_pause(); }
+    else {
+      // The null GPU publishes the guest fence asynchronously. Recheck after
+      // a short bounded wait, leaving a CPU available for it and the mixer.
+      const timespec delay{0, 75000};
+      nanosleep(&delay,nullptr);
+    }
+  } else
+#endif
+  {
+    for (int i = 0; i < 4; ++i) nier::host::spin_pause();
+  }
 
   if (ld8(base, device + Device::flags) & 0x2) {
     ctx.r3.u64 = 0;
@@ -128,6 +152,9 @@ NIER_DECOMP(sub_82579D50) {
   const uint32_t pcr = ld32(base, ctx.r13.u32 + 0x100);
   const uint32_t now_ms = ld32(base, pcr + 88);
   if (ld32(base, wait + GpuWait::last_seen) != ld32(base, counter)) {
+#if defined(__linux__) && !defined(NIER_VERIFY)
+    unchangedPolls = 0;
+#endif
     st32(base, wait + GpuWait::since, now_ms);
     st32(base, wait + GpuWait::last_seen, ld32(base, counter));
   }

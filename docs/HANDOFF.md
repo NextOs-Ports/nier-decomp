@@ -1,8 +1,10 @@
 # Continuação do NieR de Xbox 360
 
-## Música e desempenho na vila em 28/11/2026
+## Som e fluidez no Aquário em 28/11/2026
 
-A captura HDMI da partida mostrou cortes em blocos de 256 amostras durante a música. As medições com o save da vila identificaram a indicação de silêncio no mixer do jogo e as rotinas mais caras de colisão e áudio. [Provas e reconstruções](../evidence/som-fps-vila-20261128.md)
+Na entrega instalada, a caixa de correio passou de 15,01 para 17,28 FPS e o percurso de 74 s passou de 18,34 para 20,20 FPS. O monitor HDMI registrou seis cortes de pelo menos 1 ms na amostra final de 11,15 s. O lançador Vulkan do 132 usa a espera por evento no plugin, o mixer em prioridade `nice -10`, pacotes de áudio espaçados em pelo menos 5 ms e teto de dois vblanks. No quadro reproduzido junto ao rio, o corte por distância apagava a muralha e parte do morro. O banco de replay e o roteiro com o slot da vila ficam no HD de projetos. [Comparação no HDMI e identidade da entrega](../evidence/som-fps-vila-20261128.md)
+
+Para retomar o trabalho, compare os intervalos de 65–75 s na caixa de correio e de 76–150 s no trajeto. `NIER_FRAME_TIMES` grava as trocas reais no CSV. Use a cópia privada do save, reserve a fila de testes do aparelho e mantenha os arquivos de medição em tmpfs durante a coleta. A tarefa de disco de 32 KiB que levou 1,74 s em `layer1.cpk` é um ponto concreto para investigar se aparecerem novas pausas.
 
 ## Vila em cores e slot de gameplay em 28/11/2026
 

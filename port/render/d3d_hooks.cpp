@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 REX_EXTERN(__imp__sub_82571508);  // DrawVertices
@@ -123,6 +124,13 @@ REX_HOOK_RAW(sub_8257AB38) {
 }
 
 REX_HOOK_RAW(sub_8256BB90) {
+  // The guest's fallback state 4 schedules three vblanks. With a native
+  // two-vblank ceiling, a frame that is ready earlier can use the next flip.
+  static const bool two = [] {
+    const char* v = std::getenv("NIER_PRESENT_MAX_VBLANKS");
+    return std::getenv("NIER_NATIVE_RENDER") && v && std::strcmp(v,"2")==0;
+  }();
+  if (two && ctx.r4.u32 == 4) ctx.r4.u64 = 2;
   nier::render::RecordPresentInterval(ctx.r4.u32);
   NIER_FORWARD_GUEST(sub_8256BB90);
 }

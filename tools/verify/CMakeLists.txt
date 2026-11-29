@@ -22,13 +22,16 @@ target_link_libraries(nier_gen PRIVATE rex::runtime)
 # Nível de otimização dos DOIS lados (oráculo e reconstrução): igual ao build do jogo
 # (Release = -O3), para a medição de tempo comparar código e não flags. -DNIER_VERIFY_OPT=-O1 compila rápido.
 set(NIER_VERIFY_OPT "-O3" CACHE STRING "Otimização comum do oráculo e das reconstruções")
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(nier_verify_arch_flags -mcmodel=large -msse4.1)
+endif()
 # Oráculo: mesma semântica do build do jogo.
-target_compile_options(nier_gen PRIVATE ${NIER_VERIFY_OPT} -g0 -mcmodel=large -msse4.1 -w)
+target_compile_options(nier_gen PRIVATE ${NIER_VERIFY_OPT} -g0 ${nier_verify_arch_flags} -w)
 
 file(GLOB_RECURSE NIER_DECOMP_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../src/decomp/*.cpp")
 add_executable(nierverify verify_main.cpp ${NIER_DECOMP_SOURCES} $<TARGET_OBJECTS:nier_gen>)
 target_compile_definitions(nierverify PRIVATE NIER_VERIFY=1)
 target_include_directories(nierverify PRIVATE "${NIER_GENERATED_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
-target_compile_options(nierverify PRIVATE ${NIER_VERIFY_OPT} -g -mcmodel=large -msse4.1)
+target_compile_options(nierverify PRIVATE ${NIER_VERIFY_OPT} -g ${nier_verify_arch_flags})
 target_link_libraries(nierverify PRIVATE rex::runtime)
 set_target_properties(nierverify PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:rex::runtime>")

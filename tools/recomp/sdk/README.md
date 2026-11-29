@@ -110,3 +110,8 @@ correção, sem certificar velocidade do aparelho. A espera ociosa também passo
 Bibliotecas anteriores são preservadas para comparação. O FPS e a cadência
 percebida precisam ser medidos pelo coordenador no .164. O coletor de CPU usa
 timers POSIX independentes; não depende da TimerQueue do SDK.
+
+
+## Fila de comandos do plugin Vulkan do NieR
+
+A compilação do plugin gera uma cópia de `command_processor.cpp` em `private-gpu/` com `null-gpu-event.patch`. O SDK original no disco é apenas lido. O comando, o novo trabalho do host, a restauração do ponteiro e o encerramento acordam a mesma espera. O mutex protege a fila e a execução do callback ocorre depois de liberar o mutex. Uma versão do SDK em que os trechos já mudaram conserva a implementação fornecida.
