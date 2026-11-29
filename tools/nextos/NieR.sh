@@ -21,8 +21,8 @@ export NIER_NATIVE_RENDER=1 NXGL_SPIRV_CACHE="$dir/spv" NXGL_SHADER_OVERRIDE="$d
 unset SDL_AUDIODRIVER SDL_AUDIO_DRIVER AUDIODEV SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE SDL_VIDEODRIVER NIER_INPUT_SCRIPT
 # o ES exporta SDL_VIDEO_DRIVER=mali (o SDL3 estático do jogo não tem): sem janela SDL, a imagem vai pela ponte do nxgl
 export SDL_VIDEO_DRIVER=offscreen
-# FPS (29/11): leves e urgentes (áudio, Main) na frente, depois a lógica e o desenho; um quadro adiantado.
-export NIER_GAME_NICE=-10 NIER_DRAW_NICE=-6 NIER_LIGHT_NICE=-16 NIER_AUDIO_MIX_NICE=-12 NIER_RENDER_AHEAD=1 NXGL_BUFFERS=4
+# FPS (29/11): sem montar os pacotes de GPU originais; leves e urgentes (áudio, Main) na frente, depois a lógica e o desenho.
+export NIER_BYPASS_PM4=1 NIER_GAME_NICE=-10 NIER_DRAW_NICE=-6 NIER_LIGHT_NICE=-16 NIER_AUDIO_MIX_NICE=-12 NIER_RENDER_AHEAD=1 NXGL_BUFFERS=4
 [ -f "$dir/diag.env" ] && . "$dir/diag.env"  # diagnóstico opcional (captura de tela); ausente no uso normal
 # Governador "performance" só durante o jogo: o schedutil roda em tempo real e tomava a vez da lógica. O valor lido na
 # entrada volta em qualquer saída (fim normal, erro ou sinal do menu).
