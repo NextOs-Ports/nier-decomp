@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 
+- A vila no Aquário subiu de 17,6 para cerca de 25 FPS na caminhada pelo menu, na mesma resolução. Os registradores do Xbox passaram a variáveis locais, a build usa PGO e o renderizador solda vértices repetidos, alterna a sombra dinâmica e lê os shaders na abertura. O giro de câmera ainda fica perto de 20 FPS. [Medições](evidence/fps-registradores-20261129.md)
+
 - O Aquário prepara na abertura os pipelines já vistos na vila. No giro de câmera medido no HDMI, o FPS passou de 9,25 para 13,30 e a maior pausa caiu de 1.151 para 384 ms. A preparação levou 5,58 s. [Medição do giro](evidence/giro-camera-20261129.md)
 
 - Lote 15: mais 100 funções nativas, com teste da vila no Aquário e medição no PC. O lote reconstrói atualização de poses, chaves de escala, hierarquias de ossos e testes de esfera e caixa contra os seis planos da câmera. No renderizador, o caminho normal evita cópias redundantes de descritores de vértices, varreduras de unidades de textura ociosas e leituras de relógio por desenho usadas só pelo perfil detalhado.
