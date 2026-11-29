@@ -2334,7 +2334,7 @@ size_t WeldExact(std::vector<uint32_t>& list, const std::vector<buffers::Ref>& i
 // núcleo e o nível reduzido demorava a aparecer no giro). NIER_LOD_CACHE=0 desliga, NIER_LOD_CACHE_VERIFY=1 refaz e
 // compara; arquivo em NIER_LOD_CACHE_FILE ou ao lado do cache de pipelines. Só a thread de fundo usa.
 struct LodCache {
-  static constexpr uint32_t kMagic = 0x3144434C, kVersion = 1, kMax = 24u << 20;
+  static constexpr uint32_t kMagic = 0x3144434C, kVersion = 2, kMax = 24u << 20;
   std::unordered_map<uint64_t, std::vector<uint8_t>> map;
   std::string path; FILE* out = nullptr; size_t total = 0; uint64_t hits = 0, misses = 0; bool verify = false;
   static bool On() { static const bool v = !std::getenv("NIER_LOD_CACHE") || std::atoi(std::getenv("NIER_LOD_CACHE")) != 0; return v; }
@@ -2346,7 +2346,11 @@ struct LodCache {
     h = (h ^ w ^ (uint64_t(n) << 56)) * 0x9E3779B97F4A7C15ull; return h ^ (h >> 32);
   }
   static uint64_t MixInput(uint64_t h, const buffers::Ref& d) {
-    const uint64_t m[4] = {d->layout.bytes, d->bytes.size(), d->raw.size(), uint64_t(d->endian) << 32 | d->count};
+    // O descritor entra na chave: os mesmos bytes com outro formato, sinal ou expoente viram outros números no simplify.
+    const VertexInput& in = d->input;
+    const uint64_t m[6] = {d->layout.bytes, d->bytes.size(), d->raw.size(), uint64_t(d->endian) << 32 | d->count,
+                           uint64_t(in.format) << 32 | uint64_t(in.isSigned) << 1 | uint64_t(in.isInteger),
+                           uint64_t(uint32_t(in.expAdjust)) << 32 ^ uint64_t(in.offset) << 16 ^ in.stride};
     h = Mix(h, m, sizeof m); h = Mix(h, d->bytes.data(), d->bytes.size()); return Mix(h, d->raw.data(), d->raw.size());
   }
   LodCache() {
@@ -2630,6 +2634,7 @@ bool BuildIndexLodCached(IndexLodJob& j) {
     uint8_t ok = 0; p.Take(ok);
     if (ok) { p.TakeV(j.idx); p.Take(j.first); p.Take(j.count); p.Take(j.error); }
     for (int l = 0; l < kLods; ++l) if (size_t(j.first[l]) + j.count[l] > j.idx.size()) p.bad = true;
+    for (uint16_t i : j.idx) if (i >= j.vertexCount) p.bad = true;
     if (!p.bad) {
       if (cache.verify) {
         IndexLodJob r; r.indices = j.indices; r.pos = j.pos; r.attrs = j.attrs; r.all = j.all; r.opaque = j.opaque; r.vertexCount = j.vertexCount; r.indexCount = j.indexCount; r.mode = j.mode;
