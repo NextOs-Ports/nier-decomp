@@ -1,4 +1,5 @@
 #include <nier/decomp.h>
+#include "audio_fast.h"
 
 using namespace nier::guest;
 namespace {
@@ -33,7 +34,10 @@ NIER_DECOMP(sub_824FFB30) {
                     gain = ldf(base, section - 76);
         float x1 = ldf(base, section + 36), x2 = ldf(base, section + 40);
         float y1 = ldf(base, section - 32), y2 = ldf(base, section - 28), feed = 0;
-        for (uint32_t i = 0; i < n; ++i) {
+        const bool fast = nier::audio_fast::on();
+        if (fast)
+            feed = nier::audio_fast::biquad(base + ptr, n, b0, b1, b2, a1, a2, gain, x1, x2, y1, y2);
+        else for (uint32_t i = 0; i < n; ++i) {
             const float x = ldf(base, ptr + 4 * i);
             feed = multiplyAdd(b1, x1, multiplyAdd(b0, x, b2 * x2));
             const float y = subtractProduct(a1, y1, subtractProduct(a2, y2, feed));

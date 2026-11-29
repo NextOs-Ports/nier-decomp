@@ -1,4 +1,5 @@
 #include <nier/decomp.h>
+#include "audio_fast.h"
 #include <cmath>
 
 using namespace nier::guest;
@@ -12,6 +13,13 @@ NIER_DECOMP(sub_824F3FD8) {
     ctx.fpscr.disableFlushMode();
     const uint32_t src = ctx.r4.u32, dst = ctx.r3.u32;
     const uint64_t end = (uint64_t(ctx.r5.u32) + 7) & ~uint64_t(7);
+    if (nier::audio_fast::on() && (dst <= src || uint64_t(dst) >= uint64_t(src) + 4 * end) &&
+        src + 4 * end <= (1ull << 32) && dst + 4 * end <= (1ull << 32)) {
+        nier::audio_fast::ramp(base + dst, base + src, float(ctx.f1.f64), float(ctx.f2.f64), uint32_t(end));
+        ctx.r3.u64 = uint64_t(uint32_t(dst + 4*end - 4)) + 4;
+        ctx.r4.u64 = uint64_t(uint32_t(src + 4*end - 4)) + 4;
+        return;
+    }
     for (uint64_t i = 0; i < end; ++i) {
         const float gain = float(std::fma(double(float(uint32_t(i))), ctx.f1.f64, ctx.f2.f64));
         const uint32_t offset = uint32_t(i * 4);

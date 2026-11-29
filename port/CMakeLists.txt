@@ -133,6 +133,12 @@ if(NIER_THINLTO)
         "-Wl,--thinlto-jobs=4"
         "-Wl,--thinlto-cache-dir=${CMAKE_CURRENT_BINARY_DIR}/thinlto-cache")
 endif()
+# Ordem das funções quentes na ligação (menos páginas e linhas de L1I tocadas por quadro); tools/prof/ordem.py gera a lista.
+set(NIER_ORDER_FILE "" CACHE FILEPATH "Lista para --symbol-ordering-file")
+if(NIER_ORDER_FILE)
+    target_link_options(nier PRIVATE "-Wl,--symbol-ordering-file=${NIER_ORDER_FILE}" -Wl,--no-warn-symbol-ordering)
+    set_property(TARGET nier APPEND PROPERTY LINK_DEPENDS "${NIER_ORDER_FILE}")
+endif()
 # PGO: NIER_PGO=generate instrumenta (NIER_PGO_RUNTIME = libclang_rt.profile do alvo); NIER_PGO=use aplica NIER_PGO_PROFILE.
 set(NIER_PGO "" CACHE STRING "generate ou use")
 set(NIER_PGO_RUNTIME "" CACHE FILEPATH "Runtime de perfil do alvo")
