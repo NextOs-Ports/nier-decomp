@@ -16,6 +16,7 @@ set(NIER_SOURCES
     src/cpu_profile.cpp
     src/timing_probe.cpp
     src/thread_policy.cpp
+    src/audio_reverb.cpp
     src/spatial_hooks.cpp
     src/virtual_pad_probe.cpp
 )
