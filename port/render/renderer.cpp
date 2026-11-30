@@ -13,6 +13,7 @@
 #include "nier_d3d.h"
 #include "xenos_texture.h"
 #include "texture_gamma.h"
+#include "texture_keep.h"
 #include "texture_hdr8.h"
 #include "constant_lod.h"
 #include "vertex_cache.h"
@@ -612,7 +613,7 @@ Target& CurrentTarget(const uint8_t* state, bool forDraw = true) {
 // Conferência de mudança com recuo (regime ≤ 1 ms/quadro na Mali): textura que não muda é conferida a cada
 // 2, 4, … 64 quadros; a que já mudou alguma vez, no máximo a cada 8 (texto novo aparece em < 0,3 s a 30 fps);
 // a que muda sempre (planos de vídeo) volta a ser conferida todo quadro.
-struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull, capturedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0; bool linearRgb = false; };
+struct Texture { std::array<float,4> hdrGain{},hdrBias{}; GLuint id = 0; uint64_t signature = 0; uint32_t uploads = 0; uint64_t lastUsed = 0, checkedFrame = ~0ull, capturedFrame = ~0ull; GLenum glFormat = 0; uint64_t nextCheck = 0; uint32_t stable = 0, bytes = 0; bool linearRgb = false; };
 struct GuestTextureKey {
   uint64_t surface, layout; uint32_t mip;
   bool operator==(const GuestTextureKey&) const = default;
@@ -635,14 +636,18 @@ GLuint g_white = 0;
 // Only guest-backed textures can be reconstructed here. Render targets keep their own lifetime.
 void TrimGuestTextures(uint64_t frame) {
   if (frame % 60 != 0) return;
+  std::vector<IdleTexture> idle;
+  std::vector<GuestTextureKey> keys;
+  idle.reserve(g_textures.size()); keys.reserve(g_textures.size());
+  for (const auto& [key, t] : g_textures) {
+    idle.push_back({t.lastUsed, t.bytes, keys.size()});
+    keys.push_back(key);
+  }
   size_t removed = 0;
-  for (auto it = g_textures.begin(); it != g_textures.end();) {
-    if (frame - it->second.lastUsed <= 120) {
-      ++it;
-      continue;
-    }
+  for (size_t i : TexturesToDrop(std::move(idle), frame, IdleTextureBudget())) {
+    auto it = g_textures.find(keys[i]);
     if (it->second.id) glDeleteTextures(1, &it->second.id);
-    it = g_textures.erase(it);
+    g_textures.erase(it);
     ++removed;
   }
   if (removed) std::fprintf(stderr, "[nier-texturas] descartadas %zu, restantes %zu\n", removed, g_textures.size());
@@ -839,7 +844,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
       glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,(pot||t.clampX>=2)?wrap[std::min(t.clampX,2u)]:GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,(pot||t.clampY>=2)?wrap[std::min(t.clampY,2u)]:GL_CLAMP_TO_EDGE);
     }
-    tex.hdrGain=planes.gain;tex.hdrBias=planes.bias;tex.glFormat=GL_RGBA;++tex.uploads;tex.signature=sig;
+    tex.hdrGain=planes.gain;tex.hdrBias=planes.bias;tex.glFormat=GL_RGBA;++tex.uploads;tex.signature=sig;tex.bytes=uint32_t(size_t(t.width)*t.height*16/3);
     if(fresh)std::fprintf(stderr,"[nier-hdr8] %08X %ux%u gain %g %g %g %g bias %g %g %g %g mips%zu\n",t.base,t.width,t.height,planes.gain[0],planes.gain[1],planes.gain[2],planes.gain[3],planes.bias[0],planes.bias[1],planes.bias[2],planes.bias[3],planes.levels.size());
     g_uploadMs+=std::chrono::duration<double,std::milli>(Clock::now()-tu).count();return tex.id;
   }
@@ -966,6 +971,7 @@ GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool req
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   tex.glFormat = glFormat;
   ++tex.uploads;
+  tex.bytes = uint32_t(size_t(t.width) * t.height * (linear ? 32 : 16) / 3);  // pior caso com mips (RGBA16 no caminho linear), p/ o orçamento
   g_uploadMs += Ms(tu, Clock::now()) - mipDecodeMs;
   const bool pointMin = filters != 255 && ((filters >> 2) & 3) == 0;
   const bool blendMips = filters != 255 && ((filters >> 4) & 3) == 1;
