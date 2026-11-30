@@ -15,6 +15,7 @@
 #include "texture_gamma.h"
 #include "texture_hdr8.h"
 #include "constant_lod.h"
+#include "fog_filter.h"
 #include "vertex_cache.h"
 #include "cluster_visibility.h"
 #include "third_party/meshoptimizer/meshoptimizer.h"
@@ -1352,30 +1353,12 @@ std::string RelSkinSource(const std::string& src, int base) {
   out.append(src, last, std::string::npos);
   return out;
 }
-bool NoVillageFog() {
+bool NoFog() {
   static const bool enabled = [] {
     const char* value = std::getenv("NIER_NO_FOG");
     return value && std::strcmp(value, "1") == 0;
   }();
   return enabled;
-}
-// Materiais da vila com a curva de neblina 1 - exp(-max(distância, altura)).
-// A constante final fica no shader para que o compilador elimine a curva.
-void DisableVillageFog(std::string& source, uint64_t shaderKey) {
-  static constexpr uint64_t materials[] = {
-      0x170a5addf3d9ca2full, 0x176e6a0b3383c36full, 0x29fb94c5ecd28fdaull,
-      0x41e815f73bb44c7eull, 0x48231ff5872c1c2dull, 0x4eeabebc9cda8f5bull,
-      0x6e17975a94b4b82bull, 0x70551b3bd82b0074ull, 0x7c3c8971b85ea1a4ull,
-      0x7d76ef08bea98a84ull, 0x7f7a7ad49784e0baull, 0x867f0076baf98be5ull,
-      0x8f6396be66bad7bbull, 0x9e4ebe95e308f87aull, 0xa5665963160e8428ull,
-      0xb5a2e9a691675e5bull, 0xb91795dac3967b14ull, 0xbcb21cb904ed0b5eull,
-      0xc814d8670c79025full, 0xd9d128c469889cd2ull, 0xdef81d84abe8de2eull,
-      0xeb321149d5297f55ull,
-  };
-  if (!std::binary_search(std::begin(materials), std::end(materials), shaderKey)) return;
-  constexpr char opacity[] = "clamp(sa - sb, 0.0, 1.0)";
-  const size_t at = source.find(opacity, source.find("float sr = exp2(sa);"));
-  if (at != std::string::npos) source.replace(at, sizeof(opacity) - 1, "0.0");
 }
 // Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
@@ -1499,7 +1482,10 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   std::vector<std::pair<int, int>> vtfSlots;
   static bool noVtf = std::getenv("NIER_NO_VTF") != nullptr;  // A/B na Mali: textura no VS devolve 0 (sem índice dinâmico de uniformes)
   std::string vsBase = relBase >= 0 ? RelSkinSource(vs->source, relBase) : vs->source;
-  if (NoVillageFog()) DisableVillageFog(vsBase, vs->key);
+  if (NoFog()) {
+    static const char* exceptions = std::getenv("NIER_FOG_KEEP_VS");
+    if (!exceptions || !PreserveShaderFog(vs->key, exceptions)) DisableDistanceFog(vsBase);
+  }
   std::string vsSource = ScalarizeRegisters(StripUnusedVaryings((vs->textureMask && !noVtf) ? EmulateVertexTextures(vsBase, vs, vtfSlots) : vsBase, flat ? 0xFF : ps->inputMask));
   if (skinConst > 0) {
     // skinning na CPU: atributo de índices de osso = 0, pesos = (1,0,0,0); o resto do VS fica igual (paleta identidade)
@@ -4227,7 +4213,7 @@ uint32_t ReplayFrameCore(Frame& work) {
   g_frameSampled.clear();
   for (Cmd& c : work.cmds) {
     if (c.kind != Kind::Draw || !c.ps) continue;
-    c.omitGroundMist = NoVillageFog() && IsVillageGroundMist(work, c);
+    c.omitGroundMist = NoFog() && IsVillageGroundMist(work, c);
     if (c.omitGroundMist) continue;
     const uint8_t* st = work.blob.data() + c.state;
     for (uint32_t mask = c.ps->textureMask; mask; mask &= mask - 1) {

@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Neblina de distância em 30/11/2026
+
+`NIER_NO_FOG=1` remove a fórmula de neblina do VS e continua filtrando as partículas de névoa conhecidas na encosta. `NIER_FOG_KEEP_VS` preserva as chaves hexadecimais listadas. PC conferido na encosta e no prólogo. [Corpus, imagens e compilação](../evidence/neblina-20261130.md)
+
 ## Missão de 1 hora em 29/11/2026, 19:38–20:42 (branch equipe/1h-maestro)
 
 Instalado no 132: `nier` eaff63d4 + runtime/plugin sem polling + som NEON + PGO vila1h. Pelo menu, mesmas condições: 25,3/25,5/19,5 → 27,1/27,8/23,4 e 0 cortes de som. FIFO e CRI de 8 ms chegam a 29, mas cortam o som: desligados no lançador (o padrão do runtime é CRI 8/tick 4; só o lançador põe 0/1). [Números e próximos passos](../evidence/equipe1h-20261129.md)

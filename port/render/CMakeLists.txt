@@ -148,6 +148,7 @@ target_link_libraries(nier_mesh_cache_lifetime_test PRIVATE nier_render_deps)
 add_executable(nier_cluster_visibility_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/cluster_visibility_test.cpp)
 
 add_executable(nier_constant_lod_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/constant_lod_test.cpp)
+add_executable(nier_fog_filter_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/fog_filter_test.cpp)
 add_executable(nier_constant_lod_gpu_test EXCLUDE_FROM_ALL
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/constant_lod_gpu_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/shader_runtime.cpp ${CMAKE_CURRENT_SOURCE_DIR}/test_input.cpp)
