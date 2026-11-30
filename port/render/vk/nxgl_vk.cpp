@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -1762,6 +1763,7 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
   p.lastOffFrame = g_frameSerial;
   // texturas
   if (p.texLayout && !p.samplers.empty()) {
+    static const bool materialAudit = Env("NIER_MATERIAL_AUDIT");
     VkDescriptorImageInfo ii[64]; uint32_t ni = 0;
     uint64_t h = Fnv(&p.texLayout, sizeof p.texLayout);
     for (const auto& sb : p.samplers) {
@@ -1771,6 +1773,12 @@ void Draw(GLenum mode, uint32_t count, bool indexed, GLenum itype, uintptr_t ind
       if (!t->img) Realize(*t);
       if (!t->img) t = &g_texs[g_whiteTex];
       GLuint used = t == &g_texs[g_whiteTex] ? g_whiteTex : id;
+      if (materialAudit && used == g_whiteTex) {
+        static std::set<std::array<uint32_t, 3>> seen;
+        if (seen.insert({p.id, sb.binding, id}).second)
+          std::fprintf(stderr, "[nier-material] branco Vulkan programa=%u quadro=%llu binding=%u unidade=%d textura=%u\n",
+                       p.id, static_cast<unsigned long long>(g_frameSerial), sb.binding, sb.unit, id);
+      }
       if (std::find(P.sampled.begin(), P.sampled.end(), used) == P.sampled.end()) P.sampled.push_back(used);
       VkImageLayout lay = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       if (used == P.colorTex) { P.colorGeneral = true; lay = VK_IMAGE_LAYOUT_GENERAL; }

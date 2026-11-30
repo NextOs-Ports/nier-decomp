@@ -67,8 +67,14 @@
 <circle cx="44" cy="1014" r="6" fill="#34d399"/>
 <text x="64" y="1020" class="small" >Texturas em três faixas, preparação Vulkan e reuso de vértices medidos no PC</text>
 <text x="920" y="1020" class="small muted" text-anchor="end">Concluído</text>
-<circle cx="44" cy="1049" r="6" fill="#475569"/>
-<text x="64" y="1055" class="small" >FPS e velocidade medidos no aparelho</text>
-<text x="920" y="1055" class="small muted" text-anchor="end">Pendente</text>
+<circle cx="44" cy="1049" r="6" fill="#34d399"/>
+<text x="64" y="1055" class="small" >Neblina por fórmula no corpus de shaders e em dois replays</text>
+<text x="920" y="1055" class="small muted" text-anchor="end">Concluído</text>
+<circle cx="44" cy="1084" r="6" fill="#34d399"/>
+<text x="64" y="1090" class="small" >Auditoria de texturas brancas e ligação no replay Vulkan</text>
+<text x="920" y="1090" class="small muted" text-anchor="end">Concluído</text>
+<circle cx="44" cy="1119" r="6" fill="#475569"/>
+<text x="64" y="1125" class="small" >FPS e velocidade medidos no aparelho</text>
+<text x="920" y="1125" class="small muted" text-anchor="end">Pendente</text>
 <text x="36" y="830" class="small muted" >Cobertura de código e marcos não equivalem a porcentagem da campanha.</text>
 </svg>

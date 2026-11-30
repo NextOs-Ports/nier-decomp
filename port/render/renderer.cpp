@@ -16,6 +16,7 @@
 #include "texture_keep.h"
 #include "texture_hdr8.h"
 #include "constant_lod.h"
+#include "fog_filter.h"
 #include "vertex_cache.h"
 #include "cluster_visibility.h"
 #include "third_party/meshoptimizer/meshoptimizer.h"
@@ -56,6 +57,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -439,6 +441,24 @@ void Skip(const char* reason) {
   if (++g_skipReasons[reason] == 1) std::fprintf(stderr, "[nier-gl] desenho pulado: %s\n", reason);
 }
 
+bool MaterialAudit() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("NIER_MATERIAL_AUDIT");
+    return value && std::strcmp(value, "1") == 0;
+  }();
+  return enabled;
+}
+
+void AuditShaderFailure(const GuestShader* shader, const char* stage) {
+  if (shader && shader->ok) return;
+  static thread_local std::set<std::pair<std::string_view, uint64_t>> seen;
+  const uint64_t key = shader ? shader->key : 0;
+  if (seen.emplace(stage, key).second)
+    std::fprintf(stderr, "[nier-material] tradução %s quadro=%llu chave=%016llx motivo=%.160s\n",
+                 stage, static_cast<unsigned long long>(g_frames.load()), static_cast<unsigned long long>(key),
+                 shader ? shader->error.c_str() : "sem fetch de shader");
+}
+
 GLuint StartShader(GLenum type, const char* source) {
   GLuint s = glCreateShader(type);
   glShaderSource(s, 1, &source, nullptr);
@@ -735,10 +755,12 @@ std::atomic<uint64_t> g_triHits{0}, g_triMisses{0}, g_recordNs{0}, g_recordCpuNs
 std::atomic<uint64_t> g_recPhaseNs[7];  // RecordDraw por etapa: shaders, estado, índices, vértices, IB, skin, resto
 std::atomic<uint64_t> g_gameWaitNs{0};  // tempo da thread de render em decodificação/envio de texturas (por janela de log)
 GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool requestLinear, bool& linear, uint8_t filters);
-GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true, uint32_t gammaMask = 0, uint8_t filters = 255) {
+GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true, uint32_t gammaMask = 0,
+                  uint8_t filters = 255, bool* whiteFallback = nullptr) {
   auto t0 = Clock::now();
   bool linear = false;
   GLuint id = TextureForImpl(t, allowResolved, gammaMask == 7, linear, filters);
+  if (whiteFallback) *whiteFallback = id == g_white;
 #ifdef NIER_RENDER_VULKAN
   if (gammaMask && !linear) {
     if (GLuint derived = nxgl::GammaTexture(id, gammaMask)) id = derived;
@@ -1374,30 +1396,12 @@ std::string RelSkinSource(const std::string& src, int base) {
   out.append(src, last, std::string::npos);
   return out;
 }
-bool NoVillageFog() {
+bool NoFog() {
   static const bool enabled = [] {
     const char* value = std::getenv("NIER_NO_FOG");
     return value && std::strcmp(value, "1") == 0;
   }();
   return enabled;
-}
-// Materiais da vila com a curva de neblina 1 - exp(-max(distância, altura)).
-// A constante final fica no shader para que o compilador elimine a curva.
-void DisableVillageFog(std::string& source, uint64_t shaderKey) {
-  static constexpr uint64_t materials[] = {
-      0x170a5addf3d9ca2full, 0x176e6a0b3383c36full, 0x29fb94c5ecd28fdaull,
-      0x41e815f73bb44c7eull, 0x48231ff5872c1c2dull, 0x4eeabebc9cda8f5bull,
-      0x6e17975a94b4b82bull, 0x70551b3bd82b0074ull, 0x7c3c8971b85ea1a4ull,
-      0x7d76ef08bea98a84ull, 0x7f7a7ad49784e0baull, 0x867f0076baf98be5ull,
-      0x8f6396be66bad7bbull, 0x9e4ebe95e308f87aull, 0xa5665963160e8428ull,
-      0xb5a2e9a691675e5bull, 0xb91795dac3967b14ull, 0xbcb21cb904ed0b5eull,
-      0xc814d8670c79025full, 0xd9d128c469889cd2ull, 0xdef81d84abe8de2eull,
-      0xeb321149d5297f55ull,
-  };
-  if (!std::binary_search(std::begin(materials), std::end(materials), shaderKey)) return;
-  constexpr char opacity[] = "clamp(sa - sb, 0.0, 1.0)";
-  const size_t at = source.find(opacity, source.find("float sr = exp2(sa);"));
-  if (at != std::string::npos) source.replace(at, sizeof(opacity) - 1, "0.0");
 }
 // Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
@@ -1521,7 +1525,10 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   std::vector<std::pair<int, int>> vtfSlots;
   static bool noVtf = std::getenv("NIER_NO_VTF") != nullptr;  // A/B na Mali: textura no VS devolve 0 (sem índice dinâmico de uniformes)
   std::string vsBase = relBase >= 0 ? RelSkinSource(vs->source, relBase) : vs->source;
-  if (NoVillageFog()) DisableVillageFog(vsBase, vs->key);
+  if (NoFog()) {
+    static const char* exceptions = std::getenv("NIER_FOG_KEEP_VS");
+    if (!exceptions || !PreserveShaderFog(vs->key, exceptions)) DisableDistanceFog(vsBase);
+  }
   std::string vsSource = ScalarizeRegisters(StripUnusedVaryings((vs->textureMask && !noVtf) ? EmulateVertexTextures(vsBase, vs, vtfSlots) : vsBase, flat ? 0xFF : ps->inputMask));
   if (skinConst > 0) {
     // skinning na CPU: atributo de índices de osso = 0, pesos = (1,0,0,0); o resto do VS fica igual (paleta identidade)
@@ -1550,6 +1557,10 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
 #endif
   if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return nullptr; }
   p.id = glCreateProgram();
+  if (MaterialAudit())
+    std::fprintf(stderr, "[nier-material] programa=%u quadro=%llu vs=%016llx ps=%016llx\n", p.id,
+                 static_cast<unsigned long long>(g_frames.load()),
+                 static_cast<unsigned long long>(vs->key), static_cast<unsigned long long>(ps->key));
   glAttachShader(p.id, v); glAttachShader(p.id, f);
   for (uint32_t i = 0; i < vs->inputs.size() && i < kMaxInputs; ++i) glBindAttribLocation(p.id, i, ("a" + std::to_string(i)).c_str());
   ++g_programsLinked;
@@ -3411,7 +3422,18 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if (sampled.minMip == 0) filters = uint8_t(mode);
     }
 #endif
-    GLuint id = (BE32(fetch) & 3) == 2 && g_abMode != 12 ? TextureFor(sampled, !c.up || resolvedInUi, gammaMask, filters) : White();
+    const unsigned fetchType = BE32(fetch) & 3;
+    const bool hasFetch = fetchType == 2 && g_abMode != 12;
+    const bool audit = MaterialAudit();
+    bool whiteFallback = !hasFetch;
+    GLuint id = hasFetch ? TextureFor(sampled, !c.up || resolvedInUi, gammaMask, filters, audit ? &whiteFallback : nullptr) : White();
+    if (audit && whiteFallback) {
+      static std::set<std::tuple<GLuint, int, unsigned, uint32_t, uint32_t>> seen;
+      if (seen.emplace(p->id, slot, fetchType, sampled.format, sampled.base).second)
+        std::fprintf(stderr, "[nier-material] branco renderer programa=%u quadro=%llu slot=%d fetch=%u formato=%u endereço=%08x %ux%u\n",
+                     p->id, static_cast<unsigned long long>(g_frames.load()), slot, fetchType,
+                     sampled.format, sampled.base, sampled.width, sampled.height);
+    }
     BindTexture(unit, id);
     if(size_t(unit)<p->hdr.size()&&p->hdr[unit].active){
       auto found=g_textures.find(GuestTextureView(sampled, false));
@@ -4264,7 +4286,7 @@ uint32_t ReplayFrameCore(Frame& work) {
   g_frameSampled.clear();
   for (Cmd& c : work.cmds) {
     if (c.kind != Kind::Draw || !c.ps) continue;
-    c.omitGroundMist = NoVillageFog() && IsVillageGroundMist(work, c);
+    c.omitGroundMist = NoFog() && IsVillageGroundMist(work, c);
     if (c.omitGroundMist) continue;
     const uint8_t* st = work.blob.data() + c.state;
     for (uint32_t mask = c.ps->textureMask; mask; mask &= mask - 1) {
@@ -4771,6 +4793,10 @@ bool PrepareShaders(Cmd& c, uint32_t device) {
   if (!TranslatorAvailable()) { RecordSkip("tradutor de shaders ausente (dependência privada)"); return false; }
   c.vs = VertexShaderFor(device, Virtual);
   c.ps = PixelShaderFor(device, Virtual);
+  if (MaterialAudit() && (!c.vs || !c.ps || !c.vs->ok || !c.ps->ok)) {
+    AuditShaderFailure(c.vs, "VS");
+    AuditShaderFailure(c.ps, "PS");
+  }
   if (!c.vs || !c.ps) { RecordSkip("shader do device ilegível"); return false; }
   if (!c.vs->ok || !c.ps->ok) { RecordSkip("shader não traduzido"); return false; }
   return true;
