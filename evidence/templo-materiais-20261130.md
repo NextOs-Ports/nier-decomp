@@ -21,3 +21,19 @@ O replay A–B–B–A ficou idêntico dentro de cada condição. Dos 60.657 pix
 `NIER_FRAME_DUMP_COUNT` e `NIER_FRAME_DUMP_EVERY` permitiram capturar quatro quadros no mesmo roteiro entre a porta e o diálogo de Yonah. A captura em sequência foi usada na branch de diagnóstico, commit `357b2dd`. A entrega sobre `3bc5f3f` conserva a captura única.
 
 [Lista por chave dos fetches não-2D substituídos](shaders-fetch-nao-2d-20261130.md).
+
+## Nier e olhos na arena
+
+A mesma entrada no PC sem janela e com uma cópia do save reproduziu o Nier cinza. A marcação de cor e as duas intervenções isoladas ligaram partes diferentes do modelo aos PS `46c3d3b53aec8429` e `7c9b4215fd6e07fc`, ambos com o VS `41e815f73bb44c7e`. Os dois misturam a iluminação difusa com o RGB cinza do fetch cúbico indisponível. Na arena, PC0 era `(4,189; 4,886; 5,354)`. Na porta, era `(0,896; 0,888; 0,767)` com os mesmos materiais. O fallback conserva a difusa quando o pico de PC0 chega a 2, ponto em que o RGB fictício a 0,5 pode alcançar 1 na mistura. `NIER_CHARACTER_REFLECTION_FALLBACK=0` desliga essa correção.
+
+A marcação de comandos individuais atribuiu os olhos chapados ao PS `ee47d2cc6f7bd5eb` nos draws 131, 144 e 145. O mesmo shader também ilumina o selo central nos draws 133 e 147. O fallback dos olhos combina a assinatura do fetch indisponível com os VS observados e os tamanhos dos mapas difuso, normal e de material de 64, 128 e 64 texels quadrados. `NIER_TEMPLE_EYE_REFLECTION_FALLBACK=0` desliga essa correção. A região do selo permaneceu idêntica pixel a pixel.
+
+Foram quatro execuções A–B–B–A para cada comparação no PC, em Vulkan offscreen. As capturas coincidiram dentro de cada condição. Na região das duas duplas de olhos, os pixels quase brancos (todos os canais acima de 247) passaram de 919 a zero. Nos 18.827 pixels alterados em mais de 15 níveis em uma região em volta do Nier, a mediana RGB passou de `(134, 130, 122)` a `(72, 67, 57)`. O quadro da porta inteiro ficou idêntico com o fallback do Nier ligado ou desligado. A cópia original do save passou novamente na conferência SHA-256.
+
+| Replay | SHA-256 do dump |
+| --- | --- |
+| Nier na arena | `8fd8c8fd06876474ababd835013fbe967b6aec92d4b715c9cc9c5b026ca59558` |
+| Nier na porta | `67e4a62b613ace694ae2484cffa0ccc07e507f176ff883ab3b5ed46af47499d2` |
+| Olhos | `aa6def078cb980792927537eaedba57a3d27dcf985171adf1abcebd065ac1d85` |
+
+Evidências adicionais no subdiretório `personagem-olhos` do acervo privado do templo. A amostragem real dos cubemaps permanece em aberto.
