@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Materiais do templo em 30/11/2026
+
+O PS das duas estátuas misturava a luz difusa com o RGB fictício de uma leitura cúbica indisponível. O fallback mantém a luz difusa no material e é reversível com `NIER_TEMPLE_REFLECTION_FALLBACK=0`. Replay A/B e reprodução headless usando cópia do save no PC. [Recibo técnico](../evidence/templo-materiais-20261130.md)
+
 ## Neblina de distância em 30/11/2026
 
 `NIER_NO_FOG=1` remove a fórmula de neblina do VS e continua filtrando as partículas de névoa conhecidas na encosta. `NIER_FOG_KEEP_VS` preserva as chaves hexadecimais listadas. PC conferido na encosta e no prólogo. [Corpus, imagens e compilação](../evidence/neblina-20261130.md)

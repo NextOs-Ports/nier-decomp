@@ -18,6 +18,7 @@
     {"id": "vila-texturas-cpu", "label": "Texturas em três faixas, preparação Vulkan e reuso de vértices medidos no PC", "status": "done", "evidence": "evidence/giro-pixel-1h-20261129.md"},
     {"id": "neblina-formula", "label": "Neblina por fórmula no corpus de shaders e em dois replays", "status": "done", "evidence": "evidence/neblina-20261130.md"},
     {"id": "auditoria-materiais", "label": "Auditoria de texturas brancas e ligação no replay Vulkan", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
+    {"id": "templo-estatuas", "label": "Materiais das duas estátuas do templo recuperados no replay PC", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
     {"id": "performance", "label": "FPS e velocidade medidos no aparelho", "status": "pending", "evidence": null}
   ]
 }
