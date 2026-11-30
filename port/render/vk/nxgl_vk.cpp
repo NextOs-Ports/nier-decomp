@@ -3,6 +3,9 @@
 // nxgl: GLES2 (subconjunto do renderizador do NieR) sobre Vulkan. Ver nxgl_vk.h.
 #include "nxgl_vk.h"
 #include "pipeline_cache_file.h"
+#include "gpu_watchdog.h"
+#include <csignal>
+#include <unistd.h>
 #include <thread>
 #include <mutex>
 #include <dirent.h>
@@ -855,7 +858,8 @@ struct RecipeHash {
     return PipelineHash{}(k.state) ^ size_t(k.vertex.content + 31*k.fragment.content + k.bindings);
   }
 };
-constexpr size_t kRecipeLimit = 384;
+// 384 enchia na própria vila e expulsava os pipelines das outras áreas (log do dono, 29/11: 384 de 384 ao abrir).
+constexpr size_t kRecipeLimit = 2048;
 std::vector<PipelineRecipe> g_recipes;
 std::unordered_map<PipelineRecipe,VkPipeline,RecipeHash> g_readyRecipes;
 nxgl::PipelineCacheFile g_recipeFile;
@@ -1198,10 +1202,30 @@ void PrepareKnownPipelines() {
 }
 
 // ------------------------------------------------------------------------------------------------ fim de quadro
+// A GPU não volta mais: registra, devolve a tela do menu e encerra. O jogo não tem como continuar (a lógica espera o
+// desenho), e a saída normal espera esta mesma thread. alarm(): se até a troca de tela travar, o processo acaba assim mesmo.
+[[noreturn]] void GpuFatal(const char* what, double seconds) {
+  std::fprintf(stderr, "[nxgl] GPU sem resposta em %s (%.1f s, quadro %llu): encerrando o jogo\n", what, seconds,
+               (unsigned long long)g_frameSerial);
+  std::fflush(nullptr);
+  std::signal(SIGALRM, SIG_DFL);
+  alarm(2);
+  nxgl::display::Restore();
+  _exit(70);
+}
+void StartWatchdog() {
+  const char* v = std::getenv("NXGL_GPU_TIMEOUT_S");  // 0 desliga
+  nxgl::Watchdog().Start(v ? std::atof(v) : 10.0, [](const char* what, double s) { GpuFatal(what, s); });
+}
 void WaitSlot(Slot& s) {
   if (!s.pending) return;
   auto t0 = Clock::now();
-  VKCHECK(vkWaitForFences(V.dev, 1, &s.fence, VK_TRUE, UINT64_MAX));
+  {
+    nxgl::GpuWatchdog::Guard guard(nxgl::Watchdog(), nxgl::GpuWatchdog::kRender, "vkWaitForFences");
+    const VkResult r = vkWaitForFences(V.dev, 1, &s.fence, VK_TRUE, UINT64_MAX);
+    if (r == VK_ERROR_DEVICE_LOST) GpuFatal("vkWaitForFences: dispositivo perdido", 0);
+    VKCHECK(r);
+  }
   g_stats.gpuWaitMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   s.pending = false;
 }
@@ -1217,7 +1241,12 @@ void Submit(bool wait) {
   si.commandBufferCount = g_preUsed ? 2 : 1;
   si.pCommandBuffers = g_preUsed ? cbs : &s.main;
   VKCHECK(vkResetFences(V.dev, 1, &s.fence));
-  VKCHECK(vkQueueSubmit(V.queue, 1, &si, s.fence));
+  {
+    nxgl::GpuWatchdog::Guard guard(nxgl::Watchdog(), nxgl::GpuWatchdog::kRender, "vkQueueSubmit");
+    const VkResult r = vkQueueSubmit(V.queue, 1, &si, s.fence);
+    if (r == VK_ERROR_DEVICE_LOST) GpuFatal("vkQueueSubmit: dispositivo perdido", 0);
+    VKCHECK(r);
+  }
   ++g_queueSubmits;
   ++g_stats.submits;
   s.pending = true;
@@ -1341,19 +1370,28 @@ nxgl::PipelineCacheFile g_pipelineFile;
 void SavePipelineCache() {
   const char* pc = std::getenv("NXGL_PIPELINE_CACHE");
   if (!pc || !V.pcache) return;
-  size_t n = 0; if (vkGetPipelineCacheData(V.dev, V.pcache, &n, nullptr) != VK_SUCCESS || !n) return;
-  std::vector<uint8_t> d(n); if (vkGetPipelineCacheData(V.dev, V.pcache, &n, d.data()) != VK_SUCCESS) return;
-  d.resize(n);
-  g_pipelineFile.submit(std::move(d));
+  // vkGetPipelineCacheData pode correr junto com vkCreateGraphicsPipelines (o cache só exige sincronização no merge e
+  // na destruição), então a cópia de alguns MB não precisa parar o desenho.
+  g_pipelineFile.request([dev = V.dev, cache = V.pcache]() -> std::vector<uint8_t> {
+    size_t n = 0;
+    if (vkGetPipelineCacheData(dev, cache, &n, nullptr) != VK_SUCCESS || !n) return {};
+    std::vector<uint8_t> d(n);
+    if (vkGetPipelineCacheData(dev, cache, &n, d.data()) != VK_SUCCESS) return {};
+    d.resize(n);
+    return d;
+  });
 }
 
 void EndFrame() {
   if (g_recipesDirty && g_frameSerial%16==0) SaveRecipes();
   struct ResetPassIndex { ~ResetPassIndex() { g_passInFrame = 0; } } resetPassIndex;
   {  // pipelines novos: grava o cache depois de 120 quadros sem pipeline novo (fora dos picos de compilação)
-    static uint64_t sincePipe = 0, created = 0, savedAt = 0;
+    static uint64_t sincePipe = 0, created = 0, savedAt = 0, sinceSave = 0;
     if (g_stats.pipelinesCreated) { created += g_stats.pipelinesCreated; sincePipe = 0; } else ++sincePipe;
-    if (created != savedAt && sincePipe == 120) { SavePipelineCache(); savedAt = created; }
+    // Área que cria pipeline a toda hora nunca chega aos 120 quadros calmos: grava também a cada 600, senão sair do jogo
+    // ali (SELECT+START) perde tudo o que foi compilado e os soluços voltam na próxima vez.
+    ++sinceSave;
+    if (created != savedAt && (sincePipe == 120 || sinceSave >= 600)) { SavePipelineCache(); savedAt = created; sinceSave = 0; }
   }
   {  // resumo do driver a cada 120 quadros
     static uint64_t frames = 0; static nxgl::Stats acc;
@@ -1974,6 +2012,7 @@ void InitDevice() {
   std::fprintf(stderr, "[nxgl] Vulkan pronto: %s, API %u.%u, profundidade fmt %d, alinhamento UBO %llu\n", V.name.c_str(),
                VK_VERSION_MAJOR(V.props.apiVersion), VK_VERSION_MINOR(V.props.apiVersion), int(V.depthFormat),
                (unsigned long long)V.props.limits.minUniformBufferOffsetAlignment);
+  StartWatchdog();
   PrepareKnownPipelines();
   V.ready = true;
   // textura branca 1x1 (amostrador sem textura)

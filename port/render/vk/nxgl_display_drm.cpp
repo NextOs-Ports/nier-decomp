@@ -5,6 +5,7 @@
 // (dma_buf, modificador LINEAR); a troca de quadro é drmModeSetPlane numa thread própria (bloqueia até o vblank), para a
 // thread de render seguir gravando o próximo quadro. O modo de vídeo da TV nunca é alterado: o plano amplia 1280x720
 // para o modo atual. Nunca buffer "dumb" exportado (derruba o kernel do S4 ao liberar).
+#include "gpu_watchdog.h"
 #include "nxgl_display.h"
 
 #include <cerrno>
@@ -106,8 +107,15 @@ double Now() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return double(t
 std::atomic<int> g_interval{1};  // vblanks por quadro pedidos pelo jogo (1 = 60 qps, 2 = 30 qps)
 double g_lastFlipEnd = 0;
 
+// Sem prazo próprio: voltar antes da GPU terminar punha na tela (e reescrevia a cerca de) um buffer ainda em uso. Quem
+// encerra uma espera sem fim é o vigia.
+void WaitDone(uint32_t i, GpuWatchdog::Place place) {
+  GpuWatchdog::Guard guard(Watchdog(), place, place == GpuWatchdog::kFlip ? "troca de tela" : "buffer de tela");
+  vkWaitForFences(g_dev, 1, &g_buf[i].done, VK_TRUE, UINT64_MAX);
+}
+
 void DoFlip(uint32_t i) {
-  vkWaitForFences(g_dev, 1, &g_buf[i].done, VK_TRUE, 2000000000ull);
+  WaitDone(i, GpuWatchdog::kFlip);
   // De quem é o atraso: intervalo entre envios (CPU: jogo + replay) e tempo do envio até a GPU terminar o quadro.
   static double prevSubmit = 0, latSum = 0, latMax = 0, gapMax = 0; static unsigned latN = 0, lateCpu = 0, lateGpu = 0;
   const double tDone = Now(), lat = (tDone - g_buf[i].tSubmit) * 1000.0, gap = prevSubmit > 0 ? (g_buf[i].tSubmit - prevSubmit) * 1000.0 : 0;
@@ -299,7 +307,7 @@ VkImage Next(uint32_t& index) {
   std::unique_lock lk(g_mu);
   g_cv.wait(lk, [] { return g_queueFlips.size() + (g_busy ? 1 : 0) <= g_buf.size() - 3 + 1; });
   lk.unlock();
-  vkWaitForFences(g_dev, 1, &g_buf[index].done, VK_TRUE, 2000000000ull);
+  WaitDone(index, GpuWatchdog::kRender);
   return g_buf[index].image;
 }
 

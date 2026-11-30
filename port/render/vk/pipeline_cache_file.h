@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -19,6 +20,7 @@ namespace nxgl {
 class PipelineCacheFile {
     std::string path_;
     std::vector<uint8_t> previous_, pending_;
+    std::function<std::vector<uint8_t>()> producer_;
     std::mutex mutex_;
     std::condition_variable ready_;
     bool stopping_ = false;
@@ -46,13 +48,21 @@ class PipelineCacheFile {
     void run() {
         for (;;) {
             std::vector<uint8_t> bytes;
+            std::function<std::vector<uint8_t>()> producer;
             {
                 std::unique_lock lock(mutex_);
-                ready_.wait(lock, [&] { return stopping_ || !pending_.empty(); });
-                if (pending_.empty())
-                    return;
-                bytes.swap(pending_);
+                ready_.wait(lock, [&] { return stopping_ || !pending_.empty() || producer_; });
+                if (!pending_.empty())
+                    bytes.swap(pending_);
+                else if (stopping_)
+                    return;  // nada de chamar o driver durante o encerramento
+                else
+                    producer.swap(producer_);
             }
+            if (producer)
+                bytes = producer();
+            if (bytes.empty())
+                continue;
             if (bytes != previous_ && replace(bytes))
                 previous_ = std::move(bytes);
         }
@@ -76,6 +86,16 @@ class PipelineCacheFile {
         {
             std::lock_guard lock(mutex_);
             pending_.swap(bytes);
+        }
+        ready_.notify_one();
+    }
+    // O conteúdo é pedido ao driver nesta thread, fora da thread de desenho.
+    void request(std::function<std::vector<uint8_t>()> producer) {
+        if (!thread_.joinable())
+            return;
+        {
+            std::lock_guard lock(mutex_);
+            producer_ = std::move(producer);
         }
         ready_.notify_one();
     }
