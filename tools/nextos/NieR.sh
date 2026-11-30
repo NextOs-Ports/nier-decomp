@@ -31,6 +31,8 @@ export NIER_DT_SMOOTH=1 NIER_SHADOW_RATE=1
 # Som: estéreo em float com o dobro do volume e limitador (audio_gain.c), só no processo do jogo.
 export NIER_AUDIO_GAIN=2
 audio="$dir/libnier-audio.so"; [ -f "$audio" ] || audio=
+# Zona JIT da Mali com 2 GB (nier_jit.c): com 1 GB ela enche na vila e o jogo podia congelar com o som tocando.
+jit="$dir/libnier-jit.so"; [ -f "$jit" ] && audio="$jit${audio:+:}$audio"
 [ -f "$dir/diag.env" ] && . "$dir/diag.env"  # diagnóstico opcional (captura de tela); ausente no uso normal
 # Governador "performance" só durante o jogo: o schedutil roda em tempo real e tomava a vez da lógica. O valor lido na
 # entrada volta em qualquer saída (fim normal, erro ou sinal do menu).

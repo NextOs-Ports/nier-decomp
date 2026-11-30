@@ -27,6 +27,10 @@ for p in "$TC/bin/clang++" "$SDK/lib/cmake/rexglue" "$HOSTSDK/bin/rexglue" "$DAT
          $SDKSRC/out/linux-arm64/librexruntime.so; do
   [ -e "$p" ] || falha "dependência ausente: $p"
 done
+# Biblioteca da zona JIT (LD_PRELOAD do lançador). SO_JIT=1 compila só ela.
+$TC/bin/aarch64-libreelec-linux-gnu-gcc -O2 -mcpu=cortex-a35 -Wall -Werror -shared -fPIC -s -o libnier-jit.so tools/nextos/nier_jit.c -ldl || falha "libnier-jit.so"
+$TC/bin/llvm-nm -D --defined-only libnier-jit.so | grep -qw ioctl || falha "libnier-jit.so sem ioctl"
+[ -z "${SO_JIT:-}" ] || { echo "build-nier: OK libnier-jit.so sha256 $(sha256sum libnier-jit.so | cut -c1-16)"; exit 0; }
 [ -e port/game ] || ln -s "$DATA/game" port/game
 # A configuração do CMake exige o código gerado; a própria build regenera por cima (ReXGlue + funclet_r12).
 if [ ! -d port/generated/default ]; then
