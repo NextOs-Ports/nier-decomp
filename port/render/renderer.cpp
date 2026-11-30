@@ -1384,6 +1384,35 @@ bool NoFog() {
 // Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
 constexpr uint64_t kCompositionPs = 0x7103C46AF19A86E9ull;
+constexpr uint64_t kTempleStatuePs = 0xb5914c65c1030468ull;
+
+void PreserveTempleDiffuse(std::string& source, uint64_t shaderKey) {
+  if (shaderKey != kTempleStatuePs) return;
+  static const bool fallback = [] {
+    const char* value = std::getenv("NIER_TEMPLE_REFLECTION_FALLBACK");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (!fallback) return;
+  // The private translator substitutes gray RGB for the unsupported cube fetch.
+  // This material uses that result as radiance. Without a cube sample, keep its
+  // lit diffuse branch. The original reflection remains when the fetch is implemented.
+  constexpr std::string_view missingCube =
+      "vec4 tex = vec4(0.5, 0.5, 0.5, 1.0);\n"
+      "        r[1].x = tex.x;\n"
+      "        r[1].y = tex.y;\n"
+      "        r[1].z = tex.z;";
+  constexpr std::string_view cubeBlend =
+      "vec4 va = r[1].xyzz;\n"
+      "        vec4 vb = r[8].yyyy;\n"
+      "        vec4 vc = r[0].xzyy;";
+  if (source.find(missingCube) == source.npos) return;
+  const auto blend = source.find(cubeBlend);
+  if (blend == source.npos) return;
+  constexpr std::string_view weight = "r[8].yyyy";
+  const auto at = source.find(weight, blend);
+  source.replace(at, weight.size(), "vec4(0.0)");
+}
+
 bool CompLutOn() {
 #ifdef NIER_RENDER_VULKAN
   static const bool on = std::getenv("NIER_NO_COMP_LUT") == nullptr;
@@ -1478,6 +1507,7 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
     const size_t end = pixelSource.find('\n',note);
     pixelSource.erase(begin,end == std::string::npos ? end : end+1-begin);
   }
+  PreserveTempleDiffuse(pixelSource, ps->key);
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
   CharacterDiffuseVariant(psSource, vs->key, ps->key);
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
@@ -4061,6 +4091,7 @@ void PresentToWindow() {
 // ---------------------------------------------------------------- C1-K1 banco de replay (gravação/leitura)
 // NIER_FRAME_DUMP=<dir>: grava UM quadro (o primeiro com >= NIER_FRAME_DUMP_DRAWS desenhos 3D depois de
 // NIER_FRAME_DUMP_AT segundos do 1º quadro; padrões 50 e 0) em <dir>/frame.bin: comandos, estado, shaders
+// NIER_FRAME_DUMP_COUNT=2..8 captura uma sequência, a cada NIER_FRAME_DUMP_EVERY segundos (padrão 2).
 // traduzidos, buffers, jobs de skinning prontos e as páginas da memória física que o replay leu. O cache de
 // texturas é esvaziado antes desse quadro para que toda textura seja lida (e registrada). nier_replay_bench reproduz.
 struct DumpWriter {
@@ -4079,10 +4110,12 @@ struct DumpReader {
 };
 constexpr uint32_t kDumpMagic = 0x4E524433, kDumpMagicV2 = 0x4E524432, kDumpMagicV1 = 0x4E524431;  // NRD3 adds the original depth clear value.
 std::set<uint32_t> g_dumpPages;
-bool g_dumpDone = false;
+unsigned g_dumpCount = 0;
 bool FrameDumpWanted(const Frame& work) {
   static const char* dir = std::getenv("NIER_FRAME_DUMP");
-  if (!dir || g_dumpDone) return false;
+  static const unsigned limit = std::getenv("NIER_FRAME_DUMP_COUNT")
+      ? unsigned(std::clamp(std::atoi(std::getenv("NIER_FRAME_DUMP_COUNT")), 1, 8)) : 1;
+  if (!dir || g_dumpCount >= limit) return false;
   static Clock::time_point start = Clock::now();
   static double at = std::getenv("NIER_FRAME_DUMP_AT") ? std::atof(std::getenv("NIER_FRAME_DUMP_AT")) : 0.0;
   static size_t minDraws = std::getenv("NIER_FRAME_DUMP_DRAWS") ? size_t(std::atoi(std::getenv("NIER_FRAME_DUMP_DRAWS"))) : 50;
@@ -4091,7 +4124,9 @@ bool FrameDumpWanted(const Frame& work) {
   static Clock::time_point last = Clock::now(); static double avg = 0;
   const Clock::time_point now = Clock::now();
   avg = avg * 0.9 + std::chrono::duration<double, std::milli>(now - last).count() * 0.1; last = now;
-  if (std::chrono::duration<double>(now - start).count() < at) return false;
+  static const double every = std::getenv("NIER_FRAME_DUMP_EVERY")
+      ? std::max(0.25, std::atof(std::getenv("NIER_FRAME_DUMP_EVERY"))) : 2.0;
+  if (std::chrono::duration<double>(now - start).count() < at + g_dumpCount * every) return false;
   if (slow > 0 && avg < slow) return false;
   size_t d = 0; for (const auto& c : work.cmds) if (c.kind == Kind::Draw && !c.up) ++d;
   return d >= minDraws;
@@ -4100,8 +4135,11 @@ void BeginDump() {
   g_dumpPages.clear(); t_recPages = &g_dumpPages;
 }
 void EndDump(const Frame& work) {
-  t_recPages = nullptr; g_dumpDone = true;
-  std::string path = std::string(std::getenv("NIER_FRAME_DUMP")) + "/frame.bin";
+  t_recPages = nullptr;
+  const unsigned index = g_dumpCount++;
+  std::string path = std::string(std::getenv("NIER_FRAME_DUMP")) + "/frame";
+  if (index) path += "-" + std::to_string(index);
+  path += ".bin";
   const std::string temporary = path + ".part";
   DumpWriter w; w.f = std::fopen(temporary.c_str(), "wb");
   if (!w.f) { std::fprintf(stderr, "[nier-dump] não abriu %s\n", path.c_str()); return; }
