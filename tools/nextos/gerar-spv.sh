@@ -11,6 +11,8 @@ R=$(cd "$(dirname "$0")/../.." && pwd); G=$(realpath "$1"); N=$(realpath "$2"); 
 [ -e "$O" ] && { echo "ERRO: $O já existe (use pasta nova)"; exit 2; }
 mkdir -p "$O/tudo" "$O/pacote" "$O/log"; O=$(realpath "$O")
 [ -z "$(git -C "$R" status --porcelain -- port src)" ] || { echo "ERRO: árvore com mudanças: o pacote não corresponde a um commit"; exit 2; }
+# O recibo cita o commit desta árvore: só vale para um gerador construído aqui (CONTROLE=1 aceita outro, p/ comparar).
+case "$G" in "$R"/*) ;; *) [ -n "${CONTROLE:-}" ] || { echo "ERRO: gerador fora desta árvore ($G)"; exit 2; };; esac
 sort -u "$N" > "$O/aparelho.txt"; k=0
 for q in "$@"; do
   k=$((k+1)); d="$O/log/q$k"; mkdir "$d"
@@ -29,7 +31,7 @@ done
 for f in "$O"/tudo/*.spv; do spirv-val --target-env vulkan1.1 "$f" || { echo "ERRO: inválido $f"; exit 1; }; done
 ls "$O/tudo" | comm -23 - "$O/aparelho.txt" > "$O/novos.txt"
 while read -r b; do cp "$O/tudo/$b" "$O/pacote/$b"; done < "$O/novos.txt"
-{ echo "commit $(git -C "$R" rev-parse HEAD)"; echo "gerador sha256 $(sha256sum "$G" | cut -d' ' -f1)"; echo "quadros $k"
+{ echo "commit $(git -C "$R" rev-parse HEAD)${CONTROLE:+ (CONTROLE: o gerador é de outra árvore)}"; echo "gerador sha256 $(sha256sum "$G" | cut -d' ' -f1)"; echo "quadros $k"
   echo "gerados $(ls "$O/tudo" | wc -l)"; echo "já no aparelho $(ls "$O/tudo" | comm -12 - "$O/aparelho.txt" | wc -l)"; echo "novos (pacote) $(wc -l < "$O/novos.txt"), $(du -cb "$O"/pacote/*.spv 2>/dev/null | tail -1 | cut -f1) bytes"
   (cd "$O/pacote"; for f in *.spv; do if [ -e "$f" ]; then sha256sum "$f"; fi; done); } > "$O/recibo.txt"
 sed -n 1,6p "$O/recibo.txt"
