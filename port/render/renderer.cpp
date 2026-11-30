@@ -4878,10 +4878,13 @@ void SnapPalette(Cmd& c) {
   auto t = xenos::DecodeFetch(Field(g_building.blob.data() + c.state, kFetchConstants + 24 * __builtin_ctz(c.vs->textureMask)));
   if (t.format != xenos::k32323232Float || t.height != 1 || t.tiled) return;
   const uint32_t base = PhysicalOf(t.base), bytes = t.width * 16;
-  for (size_t i = g_building.pals.size(); i-- > 0;)
-    if (g_building.pals[i].base == base && g_building.pals[i].bytes == bytes) { c.pal = int(i); return; }
   const uint8_t* src = Physical(base, bytes);
   if (!src) return;
+  for (size_t i = g_building.pals.size(); i-- > 0;)
+    if (g_building.pals[i].base == base && g_building.pals[i].bytes == bytes) {
+      if (!std::memcmp(g_building.blob.data() + g_building.pals[i].at, src, bytes)) { c.pal = int(i); return; }
+      break;  // o jogo reescreveu a mesma paleta no meio do quadro: cópia nova
+    }
   PalSnap s; s.base = base; s.bytes = bytes; s.at = Append(g_building, src, bytes);
   if (PalProbe()) s.recHash = PalHash(src, bytes);
   c.pal = int(g_building.pals.size());
