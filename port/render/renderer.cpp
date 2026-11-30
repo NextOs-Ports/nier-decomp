@@ -1407,6 +1407,11 @@ bool NoFog() {
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
 constexpr uint64_t kCompositionPs = 0x7103C46AF19A86E9ull;
 constexpr uint64_t kTempleStatuePs = 0xb5914c65c1030468ull;
+constexpr std::string_view kMissingCubeRgbR1 =
+    "vec4 tex = vec4(0.5, 0.5, 0.5, 1.0);\n"
+    "        r[1].x = tex.x;\n"
+    "        r[1].y = tex.y;\n"
+    "        r[1].z = tex.z;";
 
 void PreserveTempleDiffuse(std::string& source, uint64_t shaderKey) {
   if (shaderKey != kTempleStatuePs) return;
@@ -1418,21 +1423,72 @@ void PreserveTempleDiffuse(std::string& source, uint64_t shaderKey) {
   // The private translator substitutes gray RGB for the unsupported cube fetch.
   // This material uses that result as radiance. Without a cube sample, keep its
   // lit diffuse branch. The original reflection remains when the fetch is implemented.
-  constexpr std::string_view missingCube =
-      "vec4 tex = vec4(0.5, 0.5, 0.5, 1.0);\n"
-      "        r[1].x = tex.x;\n"
-      "        r[1].y = tex.y;\n"
-      "        r[1].z = tex.z;";
   constexpr std::string_view cubeBlend =
       "vec4 va = r[1].xyzz;\n"
       "        vec4 vb = r[8].yyyy;\n"
       "        vec4 vc = r[0].xzyy;";
-  if (source.find(missingCube) == source.npos) return;
+  if (source.find(kMissingCubeRgbR1) == source.npos) return;
   const auto blend = source.find(cubeBlend);
   if (blend == source.npos) return;
   constexpr std::string_view weight = "r[8].yyyy";
   const auto at = source.find(weight, blend);
   source.replace(at, weight.size(), "vec4(0.0)");
+}
+
+void PreserveTempleEyeDiffuse(std::string& source, uint64_t vs, uint64_t ps) {
+  if (ps != 0xee47d2cc6f7bd5ebull ||
+      (vs != 0x52e6dcc10e0fa1a0ull && vs != 0x41e815f73bb44c7eull)) return;
+  static const bool fallback = [] {
+    const char* value = std::getenv("NIER_TEMPLE_EYE_REFLECTION_FALLBACK");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (!fallback || source.find(kMissingCubeRgbR1) == source.npos) return;
+  constexpr std::string_view cubeBlend =
+      "vec4 va = r[1].xyzz;\n"
+      "        vec4 vb = r[6].yyyy;\n"
+      "        vec4 vc = r[0].xzyy;";
+  const auto blend = source.find(cubeBlend);
+  if (blend == source.npos) return;
+  // The eye meshes share this PS with the lock. Select their diffuse, normal
+  // and material map sizes so the lock's 256/512/128 textures keep their light.
+  constexpr std::string_view weight = "r[6].yyyy";
+  const auto at = source.find(weight, blend);
+  source.replace(at, weight.size(),
+                 "r[6].yyyy * (all(equal(nx_size7, vec2(64.0))) && "
+                 "all(equal(nx_size8, vec2(128.0))) && all(equal(nx_size9, vec2(64.0))) ? 0.0 : 1.0)");
+}
+
+bool IsCharacterBodyShader(uint64_t vs, uint64_t ps) {
+  return vs == 0x41e815f73bb44c7eull &&
+         (ps == 0x46c3d3b53aec8429ull || ps == 0x7c9b4215fd6e07fcull);
+}
+
+void PreserveCharacterDiffuse(std::string& source, uint64_t vs, uint64_t ps) {
+  if (!IsCharacterBodyShader(vs, ps)) return;
+  static const bool fallback = [] {
+    const char* value = std::getenv("NIER_CHARACTER_REFLECTION_FALLBACK");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (!fallback) return;
+  constexpr std::string_view missingCube =
+      "vec4 tex = vec4(0.5, 0.5, 0.5, 1.0);\n"
+      "        r[5].x = tex.x;\n"
+      "        r[5].y = tex.y;\n"
+      "        r[5].z = tex.z;";
+  constexpr std::string_view cubeBlend =
+      "vec4 va = r[0].wwww;\n"
+      "        vec4 vb = r[0].xyzz;\n"
+      "        vec4 vc = r[1].xzyy;";
+  if (source.find(missingCube) == source.npos) return;
+  const auto blend = source.find(cubeBlend);
+  if (blend == source.npos) return;
+  constexpr std::string_view weight = "r[0].wwww";
+  const auto at = source.find(weight, blend);
+  // The unsupported cube supplies 0.5 in every color channel. Preserve the
+  // authored blend while that stand-in remains below unit radiance at full
+  // weight. Above that point, retain the lit diffuse rather than adding gray.
+  source.replace(at, weight.size(),
+                 "r[0].wwww * (1.0 - step(2.0, max(PC[0].x, max(PC[0].y, PC[0].z))))");
 }
 
 bool CompLutOn() {
@@ -1474,8 +1530,7 @@ void CharacterDiffuseVariant(std::string& source, uint64_t vs, uint64_t ps) {
     const char* value = std::getenv("NIER_CHARACTER_DETAIL");
     return !value || std::strcmp(value, "0") != 0;
   }();
-  const bool body = vs == 0x41e815f73bb44c7eull &&
-                    (ps == 0x46c3d3b53aec8429ull || ps == 0x7c9b4215fd6e07fcull);
+  const bool body = IsCharacterBodyShader(vs, ps);
   const bool equipment = vs == 0xc814d8670c79025full && ps == 0xb3e50031ff46cbacull;
   if (!enabled || (!body && !equipment)) return;
   const size_t sample = source.find("vec4 tex = nx_sample7(");
@@ -1530,6 +1585,8 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
     pixelSource.erase(begin,end == std::string::npos ? end : end+1-begin);
   }
   PreserveTempleDiffuse(pixelSource, ps->key);
+  PreserveTempleEyeDiffuse(pixelSource, vs->key, ps->key);
+  PreserveCharacterDiffuse(pixelSource, vs->key, ps->key);
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
   CharacterDiffuseVariant(psSource, vs->key, ps->key);
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard

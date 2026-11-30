@@ -2,6 +2,8 @@
 
 ## 2026-11-30
 
+- Na arena do Templo de Pedra, o Nier recupera as cores e os olhos das estátuas conservam seus detalhes. [Medições](evidence/templo-materiais-20261130.md)
+
 - As duas estátuas do Templo de Pedra mantêm a cor e os frisos dourados quando a reflexão cúbica está indisponível. [Prova de materiais](evidence/templo-materiais-20261130.md)
 
 - O atalho sem neblina identifica a fórmula de distância nos shaders gerados. No PC, os replays da encosta e do prólogo confirmaram o efeito. [Provas](evidence/neblina-20261130.md)
