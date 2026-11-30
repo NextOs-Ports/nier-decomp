@@ -165,6 +165,12 @@ add_executable(nier_replay_bench EXCLUDE_FROM_ALL
   ${CMAKE_CURRENT_SOURCE_DIR}/shader_runtime.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_input.cpp)
 target_link_libraries(nier_replay_bench PRIVATE nier_render_deps)
+# Gera no PC os .spv dos programas de quadros gravados (mesma chave do jogo). tools/nextos/gerar-spv.sh
+add_executable(nier_spv_corpus EXCLUDE_FROM_ALL
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/spv_corpus.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/shader_runtime.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_input.cpp)
+target_link_libraries(nier_spv_corpus PRIVATE nier_render_deps)
 add_executable(nier_texture_hdr8_test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tests/texture_hdr8_test.cpp)
 add_executable(nier_texture_hdr8_gpu_test EXCLUDE_FROM_ALL
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/texture_hdr8_gpu_test.cpp
