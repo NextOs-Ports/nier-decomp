@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -12,8 +14,10 @@
 
 namespace nier::xenos {
 
-// One decode at a time. The renderer owns one slice and waits for the other
-// two before uploading the image. Workers write disjoint rows of that image.
+// One decode at a time. The renderer and two workers claim small row ranges
+// from a shared counter, so a worker that the scheduler keeps off the CPU (the
+// game logic and the audio run above it) never holds a fixed third of the
+// image: the renderer takes what is left and waits only for claimed ranges.
 class TextureDecodePool {
   using Decode = std::function<void(uint32_t, uint32_t)>;
   std::mutex dispatch_, mutex_;
@@ -21,11 +25,21 @@ class TextureDecodePool {
   const Decode* decode_ = nullptr;
   uint32_t rows_ = 0;
   uint64_t generation_ = 0;
-  unsigned remaining_ = 0;
+  unsigned active_ = 0;
+  std::atomic<uint32_t> next_{0};
   bool stop_ = false;
   std::array<std::thread, 2> workers_;
 
-  void Worker(unsigned slice) {
+  static constexpr uint32_t kRows = 4;
+  void Claim(const Decode& decode) {
+    for (;;) {
+      const uint32_t begin = next_.fetch_add(kRows, std::memory_order_relaxed);
+      if (begin >= rows_) return;
+      decode(begin, std::min(begin + kRows, rows_));
+    }
+  }
+
+  void Worker() {
     uint64_t seen = 0;
     std::unique_lock lock(mutex_);
     for (;;) {
@@ -33,11 +47,12 @@ class TextureDecodePool {
       if (stop_) return;
       seen = generation_;
       const auto* decode = decode_;
-      const uint32_t begin = rows_ * slice / 3, end = rows_ * (slice + 1) / 3;
+      if (!decode) continue;  // acordou depois do fim: a imagem já está pronta
+      ++active_;
       lock.unlock();
-      (*decode)(begin, end);
+      Claim(*decode);
       lock.lock();
-      if (--remaining_ == 0) finished_.notify_one();
+      if (--active_ == 0) finished_.notify_one();
     }
   }
 
@@ -55,7 +70,7 @@ class TextureDecodePool {
   TextureDecodePool() {
     try {
       for (unsigned i = 0; i < workers_.size(); ++i)
-        workers_[i] = std::thread([this, i] { Worker(i + 1); });
+        workers_[i] = std::thread([this] { Worker(); });
     } catch (const std::system_error&) {
       Stop();
     }
@@ -72,14 +87,14 @@ class TextureDecodePool {
       std::lock_guard lock(mutex_);
       decode_ = &decode;
       rows_ = rows;
-      remaining_ = 2;
+      next_.store(0, std::memory_order_relaxed);
       ++generation_;
     }
     ready_.notify_all();
-    decode(0, rows / 3);
+    Claim(decode);
     std::unique_lock lock(mutex_);
-    finished_.wait(lock, [&] { return remaining_ == 0; });
-    decode_ = nullptr;
+    decode_ = nullptr;  // quem acordar daqui em diante não entra
+    finished_.wait(lock, [&] { return active_ == 0; });
   }
 };
 
