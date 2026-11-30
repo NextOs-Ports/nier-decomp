@@ -6,6 +6,7 @@
 #pragma once
 
 #include "texture_decode_pool.h"
+#include "xenos_bc_neon.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -213,6 +214,7 @@ inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint3
   if (!src) return false;
   uint32_t log2Bpp = bpe == 1 ? 0 : bpe == 2 ? 1 : bpe == 4 ? 2 : bpe == 8 ? 3 : 4;
   out.assign(size_t(t.width) * t.height * 4, 0);
+  [[maybe_unused]] const int neonFormat = !fastBlocks ? 0 : t.format == kDXT1 ? 1 : t.format == kDXT3 ? 3 : t.format == kDXT5 ? 5 : 0;
   const auto decodeRows = [&](uint32_t from, uint32_t to) {
     uint8_t e[16];
     for (uint32_t y = from; y < to; ++y) {
@@ -220,6 +222,16 @@ inline bool DecodeLevelAt(Reader read, const TextureFetch& t, uint32_t ox, uint3
       for (uint32_t x = 0; x < bw; ++x) {
         uint32_t off = t.tiled ? uint32_t(TiledInner(int32_t(x + ox), int32_t(y + oy), log2Bpp, rowBase)) : ((y + oy) * pitchE + x + ox) * bpe;
         if (off + bpe > span) continue;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        if (neonFormat && (x + 1) * 4 <= t.width && (y + 1) * 4 <= t.height) {
+          const size_t stride = size_t(t.width) * 4;
+          uint8_t* dst = out.data() + size_t(y * 4) * stride + x * 16;
+          if (neonFormat == 1) bc_neon::Block<1>(src + off, t.endian, dst, stride);
+          else if (neonFormat == 5) bc_neon::Block<5>(src + off, t.endian, dst, stride);
+          else bc_neon::Block<3>(src + off, t.endian, dst, stride);
+          continue;
+        }
+#endif
         std::memcpy(e, src + off, bpe);
         Swap(e, bpe, t.endian);
         if (block) {
