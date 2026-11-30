@@ -4,6 +4,8 @@
 
 - O atalho sem neblina identifica a fórmula de distância nos shaders gerados. No PC, os replays da encosta e do prólogo confirmaram o efeito. [Provas](evidence/neblina-20261130.md)
 
+- O diagnóstico de materiais registra texturas substituídas por branco e shaders recusados. [Medições](evidence/templo-materiais-20261130.md)
+
 ## 2026-11-29
 
 - O renderizador grava texturas comprimidas em blocos e lê as matrizes de posição diretamente dos shaders gerados. O replay da textura no PC manteve a mesma imagem. [Medições](evidence/giro-pixel-1h-20261129.md)

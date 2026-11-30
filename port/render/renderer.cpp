@@ -56,6 +56,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -423,6 +424,24 @@ void Skip(const char* reason) {
   if (++g_skipReasons[reason] == 1) std::fprintf(stderr, "[nier-gl] desenho pulado: %s\n", reason);
 }
 
+bool MaterialAudit() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("NIER_MATERIAL_AUDIT");
+    return value && std::strcmp(value, "1") == 0;
+  }();
+  return enabled;
+}
+
+void AuditShaderFailure(const GuestShader* shader, const char* stage) {
+  if (shader && shader->ok) return;
+  static thread_local std::set<std::pair<std::string_view, uint64_t>> seen;
+  const uint64_t key = shader ? shader->key : 0;
+  if (seen.emplace(stage, key).second)
+    std::fprintf(stderr, "[nier-material] tradução %s quadro=%llu chave=%016llx motivo=%.160s\n",
+                 stage, static_cast<unsigned long long>(g_frames.load()), static_cast<unsigned long long>(key),
+                 shader ? shader->error.c_str() : "sem fetch de shader");
+}
+
 GLuint StartShader(GLenum type, const char* source) {
   GLuint s = glCreateShader(type);
   glShaderSource(s, 1, &source, nullptr);
@@ -715,10 +734,12 @@ std::atomic<uint64_t> g_triHits{0}, g_triMisses{0}, g_recordNs{0}, g_recordCpuNs
 std::atomic<uint64_t> g_recPhaseNs[7];  // RecordDraw por etapa: shaders, estado, índices, vértices, IB, skin, resto
 std::atomic<uint64_t> g_gameWaitNs{0};  // tempo da thread de render em decodificação/envio de texturas (por janela de log)
 GLuint TextureForImpl(const xenos::TextureFetch& t, bool allowResolved, bool requestLinear, bool& linear, uint8_t filters);
-GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true, uint32_t gammaMask = 0, uint8_t filters = 255) {
+GLuint TextureFor(const xenos::TextureFetch& t, bool allowResolved = true, uint32_t gammaMask = 0,
+                  uint8_t filters = 255, bool* whiteFallback = nullptr) {
   auto t0 = Clock::now();
   bool linear = false;
   GLuint id = TextureForImpl(t, allowResolved, gammaMask == 7, linear, filters);
+  if (whiteFallback) *whiteFallback = id == g_white;
 #ifdef NIER_RENDER_VULKAN
   if (gammaMask && !linear) {
     if (GLuint derived = nxgl::GammaTexture(id, gammaMask)) id = derived;
@@ -1514,6 +1535,10 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
 #endif
   if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return nullptr; }
   p.id = glCreateProgram();
+  if (MaterialAudit())
+    std::fprintf(stderr, "[nier-material] programa=%u quadro=%llu vs=%016llx ps=%016llx\n", p.id,
+                 static_cast<unsigned long long>(g_frames.load()),
+                 static_cast<unsigned long long>(vs->key), static_cast<unsigned long long>(ps->key));
   glAttachShader(p.id, v); glAttachShader(p.id, f);
   for (uint32_t i = 0; i < vs->inputs.size() && i < kMaxInputs; ++i) glBindAttribLocation(p.id, i, ("a" + std::to_string(i)).c_str());
   ++g_programsLinked;
@@ -3361,7 +3386,18 @@ void ReplayDraw(const Frame& f, const Cmd& c, const Redirect& rd) {
       if (sampled.minMip == 0) filters = uint8_t(mode);
     }
 #endif
-    GLuint id = (BE32(fetch) & 3) == 2 && g_abMode != 12 ? TextureFor(sampled, !c.up || resolvedInUi, gammaMask, filters) : White();
+    const unsigned fetchType = BE32(fetch) & 3;
+    const bool hasFetch = fetchType == 2 && g_abMode != 12;
+    const bool audit = MaterialAudit();
+    bool whiteFallback = !hasFetch;
+    GLuint id = hasFetch ? TextureFor(sampled, !c.up || resolvedInUi, gammaMask, filters, audit ? &whiteFallback : nullptr) : White();
+    if (audit && whiteFallback) {
+      static std::set<std::tuple<GLuint, int, unsigned, uint32_t, uint32_t>> seen;
+      if (seen.emplace(p->id, slot, fetchType, sampled.format, sampled.base).second)
+        std::fprintf(stderr, "[nier-material] branco renderer programa=%u quadro=%llu slot=%d fetch=%u formato=%u endereço=%08x %ux%u\n",
+                     p->id, static_cast<unsigned long long>(g_frames.load()), slot, fetchType,
+                     sampled.format, sampled.base, sampled.width, sampled.height);
+    }
     BindTexture(unit, id);
     if(size_t(unit)<p->hdr.size()&&p->hdr[unit].active){
       auto found=g_textures.find(GuestTextureView(sampled, false));
@@ -4720,6 +4756,10 @@ bool PrepareShaders(Cmd& c, uint32_t device) {
   if (!TranslatorAvailable()) { RecordSkip("tradutor de shaders ausente (dependência privada)"); return false; }
   c.vs = VertexShaderFor(device, Virtual);
   c.ps = PixelShaderFor(device, Virtual);
+  if (MaterialAudit() && (!c.vs || !c.ps || !c.vs->ok || !c.ps->ok)) {
+    AuditShaderFailure(c.vs, "VS");
+    AuditShaderFailure(c.ps, "PS");
+  }
   if (!c.vs || !c.ps) { RecordSkip("shader do device ilegível"); return false; }
   if (!c.vs->ok || !c.ps->ok) { RecordSkip("shader não traduzido"); return false; }
   return true;
