@@ -32,6 +32,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Texturas em três faixas, preparação Vulkan e reuso de vértices medidos no PC | done | [registro](../../evidence/giro-pixel-1h-20261129.md) |
 | Neblina por fórmula no corpus de shaders e em dois replays | done | [registro](../../evidence/neblina-20261130.md) |
 | Auditoria de texturas brancas e ligação no replay Vulkan | done | [registro](../../evidence/templo-materiais-20261130.md) |
+| Materiais das duas estátuas do templo recuperados no replay PC | done | [registro](../../evidence/templo-materiais-20261130.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.

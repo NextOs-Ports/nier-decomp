@@ -1406,6 +1406,35 @@ bool NoFog() {
 // Curva de tom da composição em tabela 1D: f(C) = C < limiar ? |C|^eBaixo : |C + desvio|^eAlto + soma, de 0 até o
 // primeiro C com f >= 1 (acima disso o alvo de 8 bits satura). 2048 entradas de 16 bits, filtro linear.
 constexpr uint64_t kCompositionPs = 0x7103C46AF19A86E9ull;
+constexpr uint64_t kTempleStatuePs = 0xb5914c65c1030468ull;
+
+void PreserveTempleDiffuse(std::string& source, uint64_t shaderKey) {
+  if (shaderKey != kTempleStatuePs) return;
+  static const bool fallback = [] {
+    const char* value = std::getenv("NIER_TEMPLE_REFLECTION_FALLBACK");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (!fallback) return;
+  // The private translator substitutes gray RGB for the unsupported cube fetch.
+  // This material uses that result as radiance. Without a cube sample, keep its
+  // lit diffuse branch. The original reflection remains when the fetch is implemented.
+  constexpr std::string_view missingCube =
+      "vec4 tex = vec4(0.5, 0.5, 0.5, 1.0);\n"
+      "        r[1].x = tex.x;\n"
+      "        r[1].y = tex.y;\n"
+      "        r[1].z = tex.z;";
+  constexpr std::string_view cubeBlend =
+      "vec4 va = r[1].xyzz;\n"
+      "        vec4 vb = r[8].yyyy;\n"
+      "        vec4 vc = r[0].xzyy;";
+  if (source.find(missingCube) == source.npos) return;
+  const auto blend = source.find(cubeBlend);
+  if (blend == source.npos) return;
+  constexpr std::string_view weight = "r[8].yyyy";
+  const auto at = source.find(weight, blend);
+  source.replace(at, weight.size(), "vec4(0.0)");
+}
+
 bool CompLutOn() {
 #ifdef NIER_RENDER_VULKAN
   static const bool on = std::getenv("NIER_NO_COMP_LUT") == nullptr;
@@ -1500,6 +1529,7 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
     const size_t end = pixelSource.find('\n',note);
     pixelSource.erase(begin,end == std::string::npos ? end : end+1-begin);
   }
+  PreserveTempleDiffuse(pixelSource, ps->key);
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
   CharacterDiffuseVariant(psSource, vs->key, ps->key);
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
