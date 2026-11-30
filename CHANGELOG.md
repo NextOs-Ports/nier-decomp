@@ -2,6 +2,8 @@
 
 ## 2026-11-30
 
+- A iluminação limita o RGB fictício de fetches não-2D reconhecidos nos shaders. Os quatro replays de controle mantêm a imagem. [Validação](evidence/cubemap-radiancia-20261130.md)
+
 - Na arena do Templo de Pedra, o Nier recupera as cores e os olhos das estátuas conservam seus detalhes. [Medições](evidence/templo-materiais-20261130.md)
 
 - As duas estátuas do Templo de Pedra mantêm a cor e os frisos dourados quando a reflexão cúbica está indisponível. [Prova de materiais](evidence/templo-materiais-20261130.md)

@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Radiância substituta em 30/11/2026
+
+`NIER_CUBE_RADIANCE_LIMIT=0` volta ao caminho de `d097f90`. O limitador reconhece o fluxo de RGB até o ganho final e mantém o alpha. A reprodução do chefe caído aguarda um quadro da derrota. [Corpus e replays](../evidence/cubemap-radiancia-20261130.md)
+
 ## Materiais do templo em 30/11/2026
 
 O PS das duas estátuas misturava a luz difusa com o RGB fictício de uma leitura cúbica indisponível. O fallback mantém a luz difusa no material e é reversível com `NIER_TEMPLE_REFLECTION_FALLBACK=0`. Replay A/B e reprodução headless usando cópia do save no PC. [Recibo técnico](../evidence/templo-materiais-20261130.md)

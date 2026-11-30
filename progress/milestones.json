@@ -20,6 +20,7 @@
     {"id": "auditoria-materiais", "label": "Auditoria de texturas brancas e ligação no replay Vulkan", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
     {"id": "templo-estatuas", "label": "Materiais das duas estátuas do templo recuperados no replay PC", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
     {"id": "templo-personagem-olhos", "label": "Cor do Nier e dos olhos verificada no replay do templo", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
+    {"id": "cubemap-radiancia", "label": "Limite de radiância auditado em 53 chaves e quatro replays de controle", "status": "done", "evidence": "evidence/cubemap-radiancia-20261130.md"},
     {"id": "performance", "label": "FPS e velocidade medidos no aparelho", "status": "pending", "evidence": null}
   ]
 }

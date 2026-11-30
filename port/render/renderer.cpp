@@ -16,6 +16,7 @@
 #include "texture_keep.h"
 #include "texture_hdr8.h"
 #include "constant_lod.h"
+#include "cube_radiance.h"
 #include "fog_filter.h"
 #include "vertex_cache.h"
 #include "cluster_visibility.h"
@@ -1587,6 +1588,17 @@ Program* ProgramFor(const GuestShader* vs, const GuestShader* ps, bool flat = fa
   PreserveTempleDiffuse(pixelSource, ps->key);
   PreserveTempleEyeDiffuse(pixelSource, vs->key, ps->key);
   PreserveCharacterDiffuse(pixelSource, vs->key, ps->key);
+  static const bool limitCubeRadiance = [] {
+    const char* value = std::getenv("NIER_CUBE_RADIANCE_LIMIT");
+    return !value || std::strcmp(value, "0") != 0;
+  }();
+  if (limitCubeRadiance) {
+    const auto stats = LimitMissingCubeRadiance(pixelSource);
+    if (MaterialAudit() && stats.stubs)
+      std::fprintf(stderr, "[nier-material] cubemap ps=%016llx gain=%d stubs=%u RGB=%u limited=%u\n",
+                   static_cast<unsigned long long>(ps->key), int(stats.finalGain),
+                   stats.stubs, stats.rgbStubs, stats.limited);
+  }
   std::string psSource = ScalarizeRegisters(HdrTextureVariant(TextureGammaVariant(alphaTest ? pixelSource : StripAlphaTest(pixelSource),ps->textureMask,gammaChannels),ps->textureMask,hdrChannels));
   CharacterDiffuseVariant(psSource, vs->key, ps->key);
   if (noDiscard) for (size_t at = 0; (at = psSource.find("discard;", at)) != std::string::npos;) psSource.replace(at, 8, ";       ");  // AB: sem discard
