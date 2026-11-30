@@ -2,6 +2,8 @@
 
 ## 2026-11-30
 
+- Publicado o NieR original de Xbox 360 para Retro Elite 2. A versão 1.0.0 usa o executável aprovado no Aquário e inclui os dados completos e a abertura Retro Elite. [Recibo da publicação](evidence/publicacao-r2-20261130.md)
+
 - Na arena do Templo de Pedra, o Nier recupera as cores e os olhos das estátuas conservam seus detalhes. [Medições](evidence/templo-materiais-20261130.md)
 
 - As duas estátuas do Templo de Pedra mantêm a cor e os frisos dourados quando a reflexão cúbica está indisponível. [Prova de materiais](evidence/templo-materiais-20261130.md)

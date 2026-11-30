@@ -1,5 +1,9 @@
 # Continuação do NieR de Xbox 360
 
+## Publicação para Retro Elite 2 em 30/11/2026
+
+O R2 privado e o catálogo receberam `NieR (RT2).tar.gz`, versão 1.0.0. O executável instalado e aprovado no Aquário veio de `d097f90`. O pacote preserva o runtime, os dados e os shaders aquecidos, com o lançador de distribuição de cinco segundos. [Identidade e localização dos recibos](../evidence/publicacao-r2-20261130.md)
+
 ## Materiais do templo em 30/11/2026
 
 O PS das duas estátuas misturava a luz difusa com o RGB fictício de uma leitura cúbica indisponível. O fallback mantém a luz difusa no material e é reversível com `NIER_TEMPLE_REFLECTION_FALLBACK=0`. Replay A/B e reprodução headless usando cópia do save no PC. [Recibo técnico](../evidence/templo-materiais-20261130.md)

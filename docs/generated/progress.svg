@@ -79,8 +79,11 @@
 <circle cx="44" cy="1154" r="6" fill="#34d399"/>
 <text x="64" y="1160" class="small" >Cor do Nier e dos olhos verificada no replay do templo</text>
 <text x="920" y="1160" class="small muted" text-anchor="end">Concluído</text>
-<circle cx="44" cy="1189" r="6" fill="#475569"/>
-<text x="64" y="1195" class="small" >FPS e velocidade medidos no aparelho</text>
-<text x="920" y="1195" class="small muted" text-anchor="end">Pendente</text>
+<circle cx="44" cy="1189" r="6" fill="#34d399"/>
+<text x="64" y="1195" class="small" >Pacote privado e capa do NieR publicados para Retro Elite 2</text>
+<text x="920" y="1195" class="small muted" text-anchor="end">Concluído</text>
+<circle cx="44" cy="1224" r="6" fill="#475569"/>
+<text x="64" y="1230" class="small" >FPS e velocidade medidos no aparelho</text>
+<text x="920" y="1230" class="small muted" text-anchor="end">Pendente</text>
 <text x="36" y="830" class="small muted" >Cobertura de código e marcos não equivalem a porcentagem da campanha.</text>
 </svg>

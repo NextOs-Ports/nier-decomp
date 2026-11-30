@@ -20,6 +20,7 @@
     {"id": "auditoria-materiais", "label": "Auditoria de texturas brancas e ligação no replay Vulkan", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
     {"id": "templo-estatuas", "label": "Materiais das duas estátuas do templo recuperados no replay PC", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
     {"id": "templo-personagem-olhos", "label": "Cor do Nier e dos olhos verificada no replay do templo", "status": "done", "evidence": "evidence/templo-materiais-20261130.md"},
+    {"id": "retro-elite-2-r2", "label": "Pacote privado e capa do NieR publicados para Retro Elite 2", "status": "done", "evidence": "evidence/publicacao-r2-20261130.md"},
     {"id": "performance", "label": "FPS e velocidade medidos no aparelho", "status": "pending", "evidence": null}
   ]
 }

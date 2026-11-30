@@ -34,6 +34,7 @@ Funções inventariadas: **22441**; bytes: **5372176**.
 | Auditoria de texturas brancas e ligação no replay Vulkan | done | [registro](../../evidence/templo-materiais-20261130.md) |
 | Materiais das duas estátuas do templo recuperados no replay PC | done | [registro](../../evidence/templo-materiais-20261130.md) |
 | Cor do Nier e dos olhos verificada no replay do templo | done | [registro](../../evidence/templo-materiais-20261130.md) |
+| Pacote privado e capa do NieR publicados para Retro Elite 2 | done | [registro](../../evidence/publicacao-r2-20261130.md) |
 | FPS e velocidade medidos no aparelho | pending | — |
 
 Decompilação verificada exige fonte reconstruída e evidência. Recompilação automática é uma cobertura distinta.
