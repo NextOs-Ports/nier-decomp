@@ -168,6 +168,7 @@ struct Cmd {
   bool hasRect = false;
   bool up = false;  // BeginVertices (2D/UI); falso = DrawVertices/DrawIndexedVertices
   int skinJob = -1;  // índice em Frame::skinJobs (skinning na CPU iniciado na captura)
+  int pal = -1;      // índice em Frame::pals (paleta de ossos copiada na gravação)
   bool omitGroundMist = false;
   uint8_t level = 0;  // Resolve: nível de mip do destino
   uint8_t prim = 0;         // primitiva Xenos original (perfil)
@@ -181,16 +182,31 @@ template<class T> struct RawAlloc : std::allocator<T> {
   template<class U, class... A> void construct(U* q, A&&... a) { ::new (static_cast<void*>(q)) U(std::forward<A>(a)...); }
 };
 using Blob = std::vector<uint8_t, RawAlloc<uint8_t>>;
+// Paleta de ossos (textura float4 lida pelo VS) copiada quando o desenho é gravado. Lida da memória do jogo só na hora
+// do desenho, o jogo já podia ter escrito a pose do quadro seguinte: corpo de um quadro com câmera de outro (tremor).
+struct PalSnap { uint32_t base = 0, bytes = 0; size_t at = 0; uint64_t recHash = 0, endHash = 0; bool seen = false; };
 struct Frame {
   Blob blob;
+  std::vector<PalSnap> pals;
   std::vector<Cmd> cmds;
   std::vector<std::shared_ptr<SkinJob>> skinJobs;  // jobs do skinning deste quadro (donos compartilhados com o pool)
   uint32_t presentInterval = 1;
   Clock::time_point queuedAt{};
   double producerMs = 0, queueWaitMs = 0;
   size_t bufferBytes = 0; // conservative accounting, including references shared by draws
-  void Clear() { blob.clear(); cmds.clear(); skinJobs.clear(); bufferBytes = 0; }
+  void Clear() { blob.clear(); pals.clear(); cmds.clear(); skinJobs.clear(); bufferBytes = 0; }
 };
+int PalSnapMode() {  // 1 = copia na gravação, 2 = copia no fim do quadro, 0 = lê na hora do desenho (antigo)
+  static const int m = [] { const char* e = std::getenv("NIER_PAL_SNAP"); return e ? std::atoi(e) : 1; }();
+  return m;
+}
+bool PalProbe() { static const bool on = std::getenv("NIER_PAL_PROBE") != nullptr; return on; }
+uint64_t PalHash(const uint8_t* p, size_t n) {
+  uint64_t h = 1469598103934665603ull;
+  for (size_t i = 0; i + 8 <= n; i += 8) { uint64_t w; std::memcpy(&w, p + i, 8); h = (h ^ w) * 1099511628211ull; }
+  return h;
+}
+std::atomic<uint64_t> g_palTotal{0}, g_palEnd{0}, g_palReplay{0};
 size_t Append(Frame& f, const void* p, size_t n) {
   size_t at = (f.blob.size() + 15) & ~size_t(15);
   if (p && n) {
@@ -1863,6 +1879,20 @@ const std::vector<int8_t>* g_skinPacked[kMaxInputs] = {};  // C1-K3: direção e
 // C1-H4: skinning na CPU começa NA CAPTURA (thread do jogo): ao gravar o desenho, a paleta é copiada naquele instante
 // e o job vai para um pool de NIER_SKIN_THREADS (padrão 2) threads; malha+paleta iguais no mesmo quadro (mapa de sombra,
 // passe reduzido, passe principal) reaproveitam o mesmo job. A thread GL só encontra pronto e envia o VBO.
+Frame* g_palFrame = nullptr;  // quadro em reprodução (só a thread de desenho)
+const uint8_t* PaletteAt(const Cmd& c, uint32_t address, uint32_t size) {
+  Frame* f = g_palFrame;
+  if (!f || c.pal < 0 || size_t(c.pal) >= f->pals.size()) return Physical(address, size);
+  PalSnap& s = f->pals[size_t(c.pal)];
+  if (PalProbe() && !s.seen) {
+    s.seen = true;
+    if (const uint8_t* now = Physical(s.base, s.bytes)) { ++g_palTotal; if (s.endHash != s.recHash) ++g_palEnd; if (PalHash(now, s.bytes) != s.recHash) ++g_palReplay; }
+  }
+  const uint32_t a = PhysicalOf(address);
+  if (!PalSnapMode() || a < s.base || uint64_t(a) + size > uint64_t(s.base) + s.bytes) return Physical(address, size);
+  if (t_recPages) Physical(address, size);  // o banco de replay ainda precisa da página
+  return f->blob.data() + s.at + (a - s.base);
+}
 struct SkinJob {
   Cmd cmd;                     // cópia do comando (refs dos vértices)
   int kind = 0;                // 1 = paleta em textura (VTF), 2 = paleta em constantes (VC)
@@ -2120,7 +2150,7 @@ void UploadVertexTextures(const Frame& f, const Cmd& c, Program& p, const uint8_
       static std::vector<float> vals; vals.resize(size_t(nb) * 16);
       bool ok = true;
       for (int j = 0; j < nb && ok; ++j) {
-        const uint8_t* src = Physical(t.base + uint32_t(rm->bones[j]) * 64, 64);
+        const uint8_t* src = PaletteAt(c, t.base + uint32_t(rm->bones[j]) * 64, 64);
         if (!src) { ok = false; break; }
         for (int k = 0; k < 16; ++k) { uint8_t e[4]; std::memcpy(e, src + 4 * k, 4); xenos::Swap(e, 4, t.endian); std::memcpy(&vals[size_t(j) * 16 + k], e, 4); }
       }
@@ -2165,7 +2195,7 @@ void UploadVertexTextures(const Frame& f, const Cmd& c, Program& p, const uint8_
     int n = bmax >= 0 ? std::min(vt.k, std::max(0, 4 * (bmax - bmin + 1))) : std::min(vt.k, int(t.width));
     n = std::min(n, int(t.width) - base);
     if (bmax >= 0 && 4 * (bmax - bmin + 1) > vt.k) { static bool once = false; if (!once) { once = true; std::fprintf(stderr, "[nier-gl] textura no VS: %d ossos não cabem em %d texels\n", bmax - bmin + 1, vt.k); } }
-    const uint8_t* src = Physical(t.base + uint32_t(base) * 16, uint32_t(n) * 16);
+    const uint8_t* src = PaletteAt(c, t.base + uint32_t(base) * 16, uint32_t(n) * 16);
     if (!src || n <= 0) continue;
     static std::vector<float> vals; vals.resize(size_t(n) * 4);
     for (int k = 0; k < n * 4; ++k) {
@@ -2371,7 +2401,7 @@ bool SkinOffscreen(const Frame& f, const Cmd& c, const Program& p, const uint8_t
   // paleta (float4 1D linear): linha c do osso b = texel 4b + c
   auto t = xenos::DecodeFetch(Field(state, kFetchConstants + 24 * p.vtf[0].slot));
   if (t.format != xenos::k32323232Float || t.height != 1 || t.tiled || uint32_t(4 * hi + 3) > t.width) { ++why[4]; return false; }
-  const uint8_t* src = Physical(t.base + uint32_t(4 * lo) * 16, uint32_t(4 * (hi - lo + 1)) * 16);
+  const uint8_t* src = PaletteAt(c, t.base + uint32_t(4 * lo) * 16, uint32_t(4 * (hi - lo + 1)) * 16);
   if (!src) { ++why[4]; return false; }
   // margem de 2 % da caixa (pesos com soma ~1)
   float ext[3], lo3[3], hi3[3];
@@ -4218,6 +4248,7 @@ bool IsVillageGroundMist(const Frame& frame, const Cmd& c) {
   return true;
 }
 uint32_t ReplayFrameCore(Frame& work) {
+  g_palFrame = &work;
   g_programMs = 0;
   g_mainTarget = 0;
   for (auto& [k, t] : g_targets) t.pendingClears.clear();  // limpeza pendente não atravessa o quadro
@@ -4836,6 +4867,29 @@ void StartSkinJob(Cmd& c, const uint8_t* st) {
   { std::lock_guard<std::mutex> lk(g_skinMx); g_skinQueue.push_back(job); }
   g_skinCv.notify_one();
 }
+void SnapPalette(Cmd& c) {
+  if (CpuSkin() || c.up || !c.vs || __builtin_popcount(c.vs->textureMask) != 1 || (!PalSnapMode() && !PalProbe())) return;
+  auto t = xenos::DecodeFetch(Field(g_building.blob.data() + c.state, kFetchConstants + 24 * __builtin_ctz(c.vs->textureMask)));
+  if (t.format != xenos::k32323232Float || t.height != 1 || t.tiled) return;
+  const uint32_t base = PhysicalOf(t.base), bytes = t.width * 16;
+  for (size_t i = g_building.pals.size(); i-- > 0;)
+    if (g_building.pals[i].base == base && g_building.pals[i].bytes == bytes) { c.pal = int(i); return; }
+  const uint8_t* src = Physical(base, bytes);
+  if (!src) return;
+  PalSnap s; s.base = base; s.bytes = bytes; s.at = Append(g_building, src, bytes);
+  if (PalProbe()) s.recHash = PalHash(src, bytes);
+  c.pal = int(g_building.pals.size());
+  g_building.pals.push_back(s);
+}
+void FinishPalettes() {  // fim do quadro, antes de ele entrar na fila
+  if (!PalProbe() && PalSnapMode() != 2) return;
+  for (auto& s : g_building.pals) {
+    const uint8_t* src = Physical(s.base, s.bytes);
+    if (!src) continue;
+    if (PalProbe()) s.endHash = PalHash(src, s.bytes);
+    if (PalSnapMode() == 2) std::memcpy(g_building.blob.data() + s.at, src, s.bytes);
+  }
+}
 // Parede e CPU da própria thread: diferença grande = thread do jogo preemptada (núcleos disputados), não custo do código.
 struct RecordTimer {
   bool enabled = CaptureProfile();
@@ -5012,6 +5066,7 @@ void RecordDraw(uint32_t device, uint32_t primitive, uint32_t baseVertex, uint32
   }
   recordTimer.Mark(4);
   StartSkinJob(c, g_building.blob.data() + c.state);
+  SnapPalette(c);
   recordTimer.Mark(5);
   g_recordedBytes = g_building.blob.size();
   g_building.cmds.push_back(std::move(c));
@@ -5128,6 +5183,9 @@ void Present() {
   if (!g_enabled) return;
   { thread_local bool once = (DrawThreadPriority(), true); (void)once; }
   FlushPendingUP();
+  FinishPalettes();
+  if (PalProbe() && g_presented.load() % 300 == 0)
+    std::fprintf(stderr, "[nier-paleta] modo %d paletas %llu mudaram até o fim do quadro %llu, até o desenho %llu; neste quadro %zu (%zu KB)\n", PalSnapMode(), (unsigned long long)g_palTotal.exchange(0), (unsigned long long)g_palEnd.exchange(0), (unsigned long long)g_palReplay.exchange(0), g_building.pals.size(), [] { size_t b = 0; for (auto& x : g_building.pals) b += x.bytes; return b >> 10; }());
   static long long sceneDelay = std::getenv("NIER_RENDER_TRACE_SCENE") ? std::atoll(std::getenv("NIER_RENDER_TRACE_SCENE")) : -1;
   if (sceneDelay >= 0 && g_traceFrame.load() < 0 && g_building.cmds.size() > 60) {
     g_traceFrame = (long long)g_presented.load() + 1 + sceneDelay;
@@ -5165,6 +5223,7 @@ void Present() {
   if (mode == 0 && g_hasQueuedFrame && !g_quit && burst < 3 && g_traceFrame.load() < 0) {
     // auto: a thread GL está ocupada; o quadro novo toma o lugar do que ainda não começou (esse é pulado)
     g_inflight.blob.swap(g_building.blob);
+    g_inflight.pals.swap(g_building.pals);
     g_inflight.cmds.swap(g_building.cmds);
     g_inflight.skinJobs.swap(g_building.skinJobs);
     g_inflight.presentInterval = g_interval;
@@ -5180,6 +5239,7 @@ void Present() {
   burst = 0;
   g_gameWaitNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - waitStart).count());
   g_inflight.blob.swap(g_building.blob);
+  g_inflight.pals.swap(g_building.pals);
   g_inflight.cmds.swap(g_building.cmds);
   g_inflight.skinJobs.swap(g_building.skinJobs);
   g_inflight.presentInterval = g_interval;
